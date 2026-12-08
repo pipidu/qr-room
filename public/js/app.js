@@ -1,56 +1,109 @@
+import { COPY } from "./copy.js";
+import { groupCode, isValidCode, normalizeCode } from "./code.js";
+
 const createBtn = document.getElementById("btn-create");
 const createResult = document.getElementById("create-result");
 const joinForm = document.getElementById("join-form");
 const joinCode = document.getElementById("join-code");
-const joinResult = document.getElementById("join-result");
+const joinBtn = document.getElementById("btn-join");
+const joinError = document.getElementById("join-error");
+const modal = document.getElementById("modal");
+const modalTitle = document.getElementById("modal-title");
+const modalBody = document.getElementById("modal-body");
+const modalPrimary = document.getElementById("modal-primary");
+const modalSecondary = document.getElementById("modal-secondary");
 
-const JOIN_ERRORS = {
-  invalid_code: "房间码格式不对（应为 10 位字母数字）",
-  not_found: "房间不存在或已过期",
-  closed: "房间已关闭或已过期",
-  rate_limited: "尝试太频繁，请稍后再试",
-};
-
-function show(el, text, kind = "info") {
-  el.hidden = false;
+function showStatus(el, text, kind = "info") {
+  el.hidden = !text;
   el.textContent = text;
   el.dataset.kind = kind;
 }
 
-/** Accept a raw code or a full invite link like https://host/r/CODE. */
-function extractCode(raw) {
-  const s = String(raw || "").trim();
-  const m = s.match(/\/r\/([0-9A-Za-z]{10})(?:[/?#]|$)/);
-  const code = m ? m[1] : s;
-  return code
-    .toUpperCase()
-    .replace(/[IL]/g, "1")
-    .replace(/O/g, "0")
-    .replace(/[\s\-*]/g, "");
+function setFieldError(text) {
+  joinError.hidden = !text;
+  joinError.textContent = text || "";
+  joinCode.setAttribute("aria-invalid", text ? "true" : "false");
 }
 
-createBtn?.addEventListener("click", async () => {
+/** Reformat the input as 4-4-2 while keeping the caret sane. */
+function reformatInput({ fromPaste = false } = {}) {
+  const raw = joinCode.value;
+  const code = normalizeCode(raw).slice(0, 10);
+  const grouped = groupCode(code);
+  if (grouped !== raw) {
+    const atEnd = joinCode.selectionStart === raw.length;
+    joinCode.value = grouped;
+    if (atEnd || fromPaste) joinCode.setSelectionRange(grouped.length, grouped.length);
+  }
+  joinBtn.disabled = !isValidCode(code);
+  if (code.length < 10) setFieldError("");
+  else setFieldError(isValidCode(code) ? "" : COPY.C17.body);
+  return code;
+}
+
+joinCode.addEventListener("input", () => reformatInput());
+joinCode.addEventListener("paste", () => setTimeout(() => reformatInput({ fromPaste: true }), 0));
+
+function openModal(copy, { onPrimary, onSecondary } = {}) {
+  modalTitle.textContent = copy.title || "";
+  modalBody.textContent = copy.body || "";
+  modalPrimary.textContent = copy.primary || "知道了";
+  modalSecondary.hidden = !copy.secondary;
+  modalSecondary.textContent = copy.secondary || "";
+  modalPrimary.onclick = () => {
+    modal.close();
+    onPrimary?.();
+  };
+  modalSecondary.onclick = () => {
+    modal.close();
+    onSecondary?.();
+  };
+  if (typeof modal.showModal === "function") modal.showModal();
+  else modal.setAttribute("open", "");
+}
+
+async function createRoomAndEnter() {
   createBtn.disabled = true;
-  show(createResult, "创建中…");
+  showStatus(createResult, "创建中…");
   try {
     const res = await fetch("/api/rooms", { method: "POST" });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(JOIN_ERRORS[data.error] || data.error || res.statusText);
+    if (res.status === 429) {
+      openModal(withRetry(COPY.C22, res), {});
+      throw new Error("rate_limited");
+    }
+    if (!res.ok || !data.code) throw new Error(String(data.error || res.status));
+    try {
+      // Local-only "creator" hint so the room page can show 关闭房间 for the creator (R6).
+      sessionStorage.setItem(`qr-room:creator:${data.code}`, "1");
+    } catch {
+      /* ignore */
+    }
     location.href = `/r/${encodeURIComponent(data.code)}?role=sender`;
   } catch (e) {
-    show(createResult, `创建失败：${e.message || e}`, "error");
+    if (e.message !== "rate_limited") showStatus(createResult, "创建失败，请稍后再试", "error");
     createBtn.disabled = false;
   }
-});
+}
 
-joinForm?.addEventListener("submit", async (ev) => {
+function withRetry(copy, res) {
+  const ra = Number(res?.headers?.get?.("retry-after")) || 60;
+  const mm = String(Math.floor(ra / 60)).padStart(2, "0");
+  const ss = String(ra % 60).padStart(2, "0");
+  return { ...copy, body: copy.body.replace("{mm:ss}", `${mm}:${ss}`) };
+}
+
+createBtn.addEventListener("click", createRoomAndEnter);
+
+joinForm.addEventListener("submit", async (ev) => {
   ev.preventDefault();
-  const code = extractCode(joinCode?.value);
-  if (!/^[0-9A-HJKMNP-TV-Z]{10}$/.test(code)) {
-    show(joinResult, JOIN_ERRORS.invalid_code, "error");
+  const code = reformatInput();
+  if (!isValidCode(code)) {
+    setFieldError(COPY.C17.body);
+    joinCode.focus();
     return;
   }
-  show(joinResult, "校验中…");
+  joinBtn.disabled = true;
   try {
     const res = await fetch("/api/rooms/join", {
       method: "POST",
@@ -58,9 +111,28 @@ joinForm?.addEventListener("submit", async (ev) => {
       body: JSON.stringify({ code }),
     });
     const data = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(JOIN_ERRORS[data.error] || data.error || res.statusText);
-    location.href = `/r/${encodeURIComponent(data.code || code)}?role=receiver`;
-  } catch (e) {
-    show(joinResult, `加入失败：${e.message || e}`, "error");
+    if (res.ok) {
+      location.href = `/r/${encodeURIComponent(data.code || code)}?role=receiver`;
+      return;
+    }
+    if (res.status === 404) {
+      // C18
+      openModal(COPY.C18, { onPrimary: () => joinCode.focus() });
+    } else if (res.status === 410) {
+      // C20 (closed/expired; the API does not distinguish the reason here)
+      openModal(COPY.C20, { onPrimary: createRoomAndEnter });
+    } else if (res.status === 429) {
+      openModal(withRetry(COPY.C22, res), {});
+    } else if (res.status === 400) {
+      setFieldError(COPY.C17.body);
+    } else {
+      setFieldError("加入失败，请稍后再试");
+    }
+  } catch {
+    setFieldError("网络异常，请稍后再试");
+  } finally {
+    joinBtn.disabled = !isValidCode(normalizeCode(joinCode.value));
   }
 });
+
+reformatInput();

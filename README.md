@@ -69,11 +69,33 @@ wrangler.jsonc
 
 入口限流存在 Worker isolate 内存中：重启即清空，多 isolate/多机房之间不共享，只用于减缓猜码，不是全局硬配额。
 
-## 页面（C4）
+## 页面（C4 · D1 线框贴合）
 
-- `/`：创建房间（进入 `/r/{code}?role=sender`）/ 输入房间码或粘贴邀请链接加入（`?role=receiver`）。
-- `/r/{code}`：房间页——房间码与邀请链接、连接状态、角色切换（发送端/接收端）、模拟发送框（发送 / 强制再发，前端 1.5s 同内容节流）、最新内容纯文本展示、成员列表、关闭房间。
-- 前端模块：`public/js/ws.js`（WS 客户端）、`public/js/room.js`（房间页）、`public/js/app.js`（首页）。
+- `/`：H1 品牌「二维码传输」+ H2 说明 → H3 卡片「创建房间」（进入 `/r/{code}?role=sender`）→「或」→ H4 卡片输入房间码「加入房间」（`?role=receiver`）→ H5 提示。输入框按 4-4-2 分组显示，自动大写、去空格/连字符、`O→0`、`I/L→1`，可粘贴整条 `/r/{code}` 链接；不足 10 位时按钮置灰，格式错显示 C17。
+- `/r/{code}`：R1 顶栏（返回 / 房间码 4-4-2 / 复制 / 分享）、R2 状态条（连接点、`n / 32 人`、我的角色）、R3 角色分段控件、R6 底部（创建者：关闭房间 + 离开房间；其他人：离开房间）。
+  - 态 A 发送端：R4 摄像头预览框 + R5 最近推送 + 折叠的「模拟发送」。
+  - 态 B 接收端：R7 大码区 + R8 内容摘要（纯文本、截断/展开、复制）。
+- 文案：`public/js/copy.js` 收录 D1 文案表 C01–C30，界面不另造措辞。
+- **C16**：发送端空缺（原发送端离开或切回接收端）且自己是接收端时，状态条下方出现横幅「当前没有发送端」+「成为发送端」。
+- 「关闭房间」只对创建者显示，依据是创建时写入**当前标签页** `sessionStorage` 的本地标记；换标签页/设备后不显示。关房接口本身 v1 仍无鉴权（见下）。
+- 前端模块：`public/js/ws.js`（WS 客户端）、`public/js/room.js`（房间页）、`public/js/app.js`（首页）、`public/js/code.js`（房间码规整）、`public/js/copy.js`（文案）。
+
+## 扫码与生码（C5 / C6）
+
+- **C5 发送端扫码**：`public/js/scanner.js` 封装 npm [`barcode-detector`](https://www.npmjs.com/package/barcode-detector) 3.2.5（浏览器有原生 `BarcodeDetector` 时用原生，否则用 zxing-wasm 3.1.8），只识别 `qr_code`，后置摄像头 `facingMode: { ideal: "environment" }`。
+  - **进房不会自动开摄像头**：只有用户在 C01 卡片点「开始扫描」才调用 `getUserMedia`；「暂不开启」保留卡片。
+  - 错误态：权限被拒 → C02；无摄像头/被占用 → C03；非安全上下文或浏览器不支持 → C04。
+  - 前端同一内容 1.5s 内不重复发送；服务端 3s 去重回 `scan_dup` → 胶囊 C07。识别成功并广播 → 胶囊 C06；约 8s 未识别 → 胶囊 C05。
+- **C6 接收端生码**：`public/js/qr-render.js` 用 npm [`qrcode`](https://www.npmjs.com/package/qrcode) 1.5.4 在本机 canvas 生成约 300×300 大码，纠错等级 M，含 4 模块静区。空态 C11；本机生码失败 C10。晚加入者用 `welcome.lastPayload` 直接显示当前码。内容摘要一律 `textContent`，不用 `innerHTML`。
+- **前端依赖打包**：两个库以浏览器 ESM 打包后提交在 `public/vendor/`（`barcode-detector.mjs`、`qrcode.mjs`、`zxing_reader.wasm`，附 MIT 许可证于 `public/vendor/licenses/`）。wasm 由同源 `/vendor/zxing_reader.wasm` 提供，不走 jsDelivr CDN。升级依赖后重新生成：
+
+  ```bash
+  npm i
+  npm run build:vendor
+  ```
+
+- **摄像头需要安全上下文**：`getUserMedia` 只在 HTTPS 或 `http://localhost` / `http://127.0.0.1` 下可用。手机通过局域网 IP 的 `http://` 地址访问本地 dev 时无法开摄像头，界面显示 C04。
+- **模拟发送**保留作为无摄像头 / 测试通路：发送端页面折叠区「模拟发送」（文本框 + 发送 + 强制再发一次 + 字节计数）。
 
 ## 已知限制（v1）
 

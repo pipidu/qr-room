@@ -118,7 +118,13 @@ export class RoomSocket {
       const data = res.ok ? await res.json().catch(() => ({})) : {};
       if (res.status === 404 || res.status === 410 || data.closed === true) {
         this.roomClosed = true;
-        this.onState(res.status === 404 ? "not_found" : "room_closed");
+        const expired =
+          res.status === 410 &&
+          typeof data.expiresAtAbsolute === "number" &&
+          Date.now() >= data.expiresAtAbsolute;
+        this.onState(res.status === 404 ? "not_found" : "room_closed", {
+          reason: expired ? "absolute_ttl" : undefined,
+        });
         return false;
       }
       // 429 (IP limit) or 5xx: inconclusive, keep normal retry behaviour.

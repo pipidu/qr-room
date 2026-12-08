@@ -1,210 +1,497 @@
 import { getClientId, RoomSocket } from "./ws.js";
+import { COPY, fmt } from "./copy.js";
+import { groupCode, isValidCode, normalizeCode } from "./code.js";
+import { QrScanner } from "./scanner.js";
+import { renderQr } from "./qr-render.js";
 
 const MAX_PAYLOAD_BYTES = 2048;
-const CLIENT_THROTTLE_MS = 1500;
-const CODE_RE = /^[0-9A-HJKMNP-TV-Z]{10}$/;
+const CLIENT_THROTTLE_MS = 1500; // D1 §4: same content within 1.5s is not re-sent by the client
+const MAX_PEERS = 32;
+const NO_DECODE_MS = 8000; // show C05 capsule after this long without a decode
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  conn: $("conn"),
+  back: $("btn-back"),
   roomCode: $("room-code"),
-  shareLink: $("share-link"),
-  copy: $("btn-copy"),
-  status: $("status"),
-  myId: $("my-id"),
+  copyCode: $("btn-copy-code"),
+  share: $("btn-share"),
+  connDot: $("conn-dot"),
+  connText: $("conn-text"),
+  peerCount: $("peer-count"),
+  myRole: $("my-role"),
+  bannerReconnect: $("banner-reconnect"),
+  bannerVacant: $("banner-vacant"),
+  becomeSender: $("btn-become-sender"),
   roleSender: $("btn-role-sender"),
   roleReceiver: $("btn-role-receiver"),
+  segSenderLabel: $("seg-sender-label"),
+  segReceiverLabel: $("seg-receiver-label"),
   roleNote: $("role-note"),
-  senderPanel: $("sender-panel"),
+  senderView: $("sender-view"),
+  receiverView: $("receiver-view"),
+  camera: $("camera"),
+  video: $("video"),
+  torch: $("btn-torch"),
+  startScan: $("btn-start-scan"),
+  startScan2: $("btn-start-scan-2"),
+  skipScan: $("btn-skip-scan"),
+  capsule: $("capsule"),
+  capsuleTitle: $("capsule-title"),
+  capsuleBody: $("capsule-body"),
+  recentLabel: $("recent-label"),
+  recentDelivered: $("recent-delivered"),
+  recentEmpty: $("recent-empty"),
+  recentBody: $("recent-body"),
+  recentPayload: $("recent-payload"),
+  forceRecent: $("btn-force-recent"),
   sim: $("sim-payload"),
   byteCount: $("byte-count"),
   send: $("btn-send"),
   force: $("btn-force"),
-  latest: $("latest-payload"),
-  latestMeta: $("latest-meta"),
-  peerCount: $("peer-count"),
-  peers: $("peers"),
+  qrArea: $("qr-area"),
+  qrEmpty: $("qr-empty"),
+  qrCanvas: $("qr-canvas"),
+  qrFail: $("qr-fail"),
+  qrMeta: $("qr-meta"),
+  copyFail: $("btn-copy-fail"),
+  summaryPayload: $("summary-payload"),
+  expand: $("btn-expand"),
+  copyPayload: $("btn-copy-payload"),
   close: $("btn-close"),
-  log: $("log"),
+  leave: $("btn-leave"),
+  modal: $("modal"),
+  modalTitle: $("modal-title"),
+  modalBody: $("modal-body"),
+  modalPrimary: $("modal-primary"),
+  modalSecondary: $("modal-secondary"),
+  toast: $("toast"),
+  toastTitle: $("toast-title"),
+  toastBody: $("toast-body"),
 };
 
+// ---------- Room code from URL ----------
 const params = new URLSearchParams(location.search);
 const pathMatch = location.pathname.match(/\/r\/([^/?#]+)/);
 const rawCode = pathMatch ? pathMatch[1] : params.get("code") || "";
-const code = decodeURIComponent(rawCode)
-  .toUpperCase()
-  .replace(/[ILO]/g, (c) => (c === "O" ? "0" : "1"))
-  .replace(/[^0-9A-Z]/g, "");
-const validCode = CODE_RE.test(code) && code.length === 10;
+let decodedRaw = rawCode;
+try {
+  decodedRaw = decodeURIComponent(rawCode);
+} catch {
+  /* keep raw */
+}
+const code = normalizeCode(decodedRaw);
+const validCode = isValidCode(code);
 
 const clientId = getClientId();
-const shortId = (id) => (id ? String(id).slice(0, 6) : "?");
 
+// ---------- State ----------
 let role = params.get("role") === "sender" ? "sender" : "receiver";
-const peers = new Map(); // clientId -> { clientId, role, name }
+const peers = new Map(); // clientId -> { clientId, role }
 let roomClosed = false;
-let welcomed = false;
+let welcomedOnce = false;
+let connState = "connecting";
+let lastPayload = null; // { payload, from, ts }
 let lastSent = { payload: null, at: 0 };
-const pendingScans = new Map(); // clientMsgId -> { payload, force }
+const pendingScans = new Map(); // clientMsgId -> { payload, force, source }
+let isCreator = false;
+try {
+  isCreator = sessionStorage.getItem(`qr-room:creator:${code}`) === "1";
+} catch {
+  /* ignore */
+}
 
 const encoder = new TextEncoder();
 const utf8Len = (s) => encoder.encode(s).byteLength;
+const hhmm = (ts) => {
+  const d = new Date(ts || Date.now());
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const inviteUrl = () => `${location.origin}/r/${code}`;
 
-function setStatus(text, kind = "info") {
-  els.status.textContent = text;
-  els.status.dataset.kind = kind;
+// ---------- Toast ----------
+let toastTimer = null;
+function toast(copy, kind = "", ms = 2000) {
+  clearTimeout(toastTimer);
+  els.toastTitle.textContent = typeof copy === "string" ? copy : copy.title || "";
+  els.toastBody.textContent = typeof copy === "string" ? "" : copy.body || "";
+  els.toast.dataset.kind = kind;
+  els.toast.hidden = false;
+  toastTimer = setTimeout(() => (els.toast.hidden = true), ms);
 }
 
-function logEvent(line) {
-  if (!els.log) return;
-  const t = new Date().toLocaleTimeString();
-  els.log.textContent = `${t} ${line}\n` + els.log.textContent.slice(0, 4000);
+// ---------- Modal ----------
+let modalLocked = false; // terminal modals (closed / not found) cannot be dismissed by backdrop
+function openModal(copy, { onPrimary, onSecondary, danger = false, locked = false, vars } = {}) {
+  els.modalTitle.textContent = fmt(copy.title, vars);
+  els.modalBody.textContent = fmt(copy.body, vars);
+  els.modalPrimary.textContent = copy.primary || "知道了";
+  els.modalPrimary.classList.toggle("danger-solid", danger);
+  els.modalPrimary.classList.toggle("primary", !danger);
+  els.modalSecondary.hidden = !copy.secondary;
+  els.modalSecondary.textContent = copy.secondary || "";
+  modalLocked = locked;
+  els.modalPrimary.onclick = () => {
+    if (!locked) els.modal.close();
+    onPrimary?.();
+  };
+  els.modalSecondary.onclick = () => {
+    if (!locked) els.modal.close();
+    onSecondary?.();
+  };
+  if (!els.modal.open) {
+    if (typeof els.modal.showModal === "function") els.modal.showModal();
+    else els.modal.setAttribute("open", "");
+  }
+}
+els.modal.addEventListener("cancel", (ev) => {
+  if (modalLocked) ev.preventDefault();
+});
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(COPY.C28, "ok", 1500);
+    return true;
+  } catch {
+    toast(COPY.C29, "warn", 2500);
+    return false;
+  }
 }
 
+// ---------- Connection state (R2) ----------
 const CONN_TEXT = {
   connecting: "连接中…",
   reconnecting: "重连中…",
   open: "已连接",
-  closed: "已断开",
-  gave_up: "连接失败",
+  closed: "重连中…",
+  gave_up: "已断开",
   invalid_code: "房间码无效",
-  room_closed: "房间已关闭",
-  not_found: "房间不存在",
+  room_closed: "已断开",
+  not_found: "已断开",
 };
-
 function setConn(state) {
-  els.conn.dataset.state = state;
-  els.conn.textContent = CONN_TEXT[state] || state;
+  connState = state;
+  els.connDot.dataset.state = state;
+  els.connText.textContent = CONN_TEXT[state] || state;
+}
+
+// ---------- Peers / roles ----------
+function senderHolder() {
+  for (const p of peers.values()) if (p.role === "sender") return p.clientId;
+  return null;
+}
+
+function renderPeers() {
+  els.peerCount.textContent = `${peers.size || "–"} / ${MAX_PEERS} 人`;
+  if (lastPayload) renderRecent();
 }
 
 function renderRole() {
   const isSender = role === "sender";
+  const holder = senderHolder();
+  const senderTakenByOther = !!holder && holder !== clientId;
+
   els.roleSender.setAttribute("aria-pressed", String(isSender));
   els.roleReceiver.setAttribute("aria-pressed", String(!isSender));
-  els.senderPanel.classList.toggle("inactive", !isSender);
-  els.send.disabled = !isSender || roomClosed;
-  els.force.disabled = !isSender || roomClosed;
-}
+  els.segSenderLabel.textContent = isSender ? "发送端（我）" : senderTakenByOther ? "发送端 · 已被占用" : "发送端";
+  els.segReceiverLabel.textContent = !isSender ? "接收端（我）" : "接收端";
+  els.roleSender.classList.toggle("taken", !isSender && senderTakenByOther);
+  els.myRole.textContent = isSender ? "我是发送端" : "我是接收端";
+  els.roleNote.textContent = !isSender && senderTakenByOther
+    ? "同时仅 1 个活跃发送端 · 发送端由另一位成员担任"
+    : "同时仅 1 个活跃发送端 · 其他成员可申请接手";
 
-function renderPeers() {
-  els.peers.replaceChildren();
-  const list = [...peers.values()];
-  els.peerCount.textContent = `${list.length} 人`;
-  for (const p of list) {
-    const li = document.createElement("li");
-    const id = document.createElement("span");
-    id.className = "mono";
-    id.textContent = shortId(p.clientId) + (p.clientId === clientId ? "（我）" : "");
-    const r = document.createElement("span");
-    r.className = "tag";
-    r.dataset.role = p.role;
-    r.textContent = p.role === "sender" ? "发送端" : "接收端";
-    li.append(id, r);
-    els.peers.append(li);
-  }
+  els.senderView.hidden = !isSender;
+  els.receiverView.hidden = isSender;
+
+  // C16: sender vacant and I am not the sender
+  const vacant = welcomedOnce && !roomClosed && !holder && !isSender;
+  els.bannerVacant.hidden = !vacant;
+
+  if (!isSender) stopCamera("intro");
 }
 
 function upsertPeer(p) {
   if (!p || !p.clientId) return;
-  peers.set(p.clientId, { clientId: p.clientId, role: p.role, name: p.name });
-  renderPeers();
+  if (p.role === "sender") {
+    for (const q of peers.values()) if (q.role === "sender" && q.clientId !== p.clientId) q.role = "receiver";
+  }
+  peers.set(p.clientId, { clientId: p.clientId, role: p.role === "sender" ? "sender" : "receiver" });
 }
 
-function showPayload(lp) {
+// ---------- Payload display (R5 / R7 / R8) ----------
+function renderRecent() {
+  if (!lastPayload) {
+    els.recentEmpty.hidden = false;
+    els.recentBody.hidden = true;
+    els.recentDelivered.hidden = true;
+    els.recentLabel.textContent = "最近推送";
+    return;
+  }
+  els.recentEmpty.hidden = true;
+  els.recentBody.hidden = false;
+  els.recentLabel.textContent = `最近推送 · ${hhmm(lastPayload.ts)}`;
+  els.recentPayload.textContent = lastPayload.payload; // textContent only (XSS-safe)
+  const others = Math.max(peers.size - 1, 0);
+  els.recentDelivered.hidden = false;
+  els.recentDelivered.textContent = `已发给 ${others} 人`;
+}
+
+let qrRenderSeq = 0;
+async function renderReceiverQr() {
+  const seq = ++qrRenderSeq;
+  if (!lastPayload) {
+    els.qrArea.dataset.state = "empty";
+    els.qrEmpty.hidden = false;
+    els.qrCanvas.hidden = true;
+    els.qrFail.hidden = true;
+    els.qrMeta.hidden = true;
+    els.summaryPayload.textContent = "（暂无）";
+    els.expand.hidden = true;
+    return;
+  }
+  const ok = await renderQr(els.qrCanvas, lastPayload.payload, 300);
+  if (seq !== qrRenderSeq) return;
+  els.qrArea.dataset.state = ok ? "qr" : "fail";
+  els.qrEmpty.hidden = true;
+  els.qrCanvas.hidden = !ok;
+  els.qrFail.hidden = ok;
+  const mine = lastPayload.from === clientId;
+  els.qrMeta.hidden = false;
+  els.qrMeta.textContent = `${mine ? "来自我" : "来自发送端"} · ${hhmm(lastPayload.ts)} · 可直接用另一台设备扫`;
+  els.summaryPayload.textContent = lastPayload.payload; // textContent only (XSS-safe)
+  els.summaryPayload.classList.add("clamped");
+  els.expand.textContent = "展开";
+  requestAnimationFrame(() => {
+    const overflowing = els.summaryPayload.scrollHeight > els.summaryPayload.clientHeight + 2;
+    els.expand.hidden = !overflowing;
+  });
+}
+
+function setLastPayload(lp) {
   if (!lp || typeof lp.payload !== "string") return;
-  // textContent only — never innerHTML with payload (XSS).
-  els.latest.textContent = lp.payload;
-  const t = lp.ts ? new Date(lp.ts).toLocaleTimeString() : "";
-  els.latestMeta.textContent = `来自 ${shortId(lp.from)} · ${t}`;
+  lastPayload = { payload: lp.payload, from: lp.from, ts: lp.ts || Date.now() };
+  renderRecent();
+  renderReceiverQr();
 }
 
-const ERROR_TEXT = {
-  bad_message: "消息格式不合法",
-  frame_too_large: "消息过大，已拒绝",
-  payload_too_large: "内容超过 2048 字节，未发送",
-  rate_limited: "发送太频繁（每房每秒最多 5 条），请稍后再试",
-  not_sender: "只有发送端可以发送",
-  not_ready: "尚未完成入房，请稍候",
-};
+// ---------- Capsule (R4 bottom) ----------
+let capsuleTimer = null;
+function showCapsule(kind, copy, ms = 0) {
+  clearTimeout(capsuleTimer);
+  els.capsule.dataset.kind = kind;
+  els.capsuleTitle.textContent = copy.title || "";
+  els.capsuleBody.textContent = copy.body || "";
+  els.capsule.hidden = false;
+  if (ms) capsuleTimer = setTimeout(() => hideCapsule(), ms);
+}
+function hideCapsule() {
+  clearTimeout(capsuleTimer);
+  els.capsule.hidden = true;
+}
 
-const CLOSED_TEXT = {
-  owner_close: "房间已被关闭",
-  idle_ttl: "房间因长时间无活动已过期",
-  absolute_ttl: "房间已到 2 小时上限",
-  closed: "房间已关闭",
-};
+// ---------- Camera (C5) ----------
+let camState = "intro"; // intro | skipped | starting | live | denied | unavailable | insecure
+let noDecodeTimer = null;
+let lastDecodeAt = 0;
 
+function setCamState(state) {
+  camState = state;
+  els.camera.dataset.cam = state;
+  for (const card of els.camera.querySelectorAll(".cam-card")) {
+    card.hidden = card.dataset.for !== state;
+  }
+  if (state !== "live") {
+    hideCapsule();
+    els.torch.hidden = true;
+  }
+}
+
+const scanner = new QrScanner({
+  video: els.video,
+  onDetect: (text) => {
+    lastDecodeAt = Date.now();
+    clearTimeout(noDecodeTimer);
+    pushPayload(text, { force: false, source: "camera" });
+    armNoDecodeTimer();
+  },
+  onError: (kind) => {
+    setCamState(kind); // C02 denied / C03 unavailable / C04 insecure
+  },
+});
+
+function armNoDecodeTimer() {
+  clearTimeout(noDecodeTimer);
+  noDecodeTimer = setTimeout(() => {
+    if (camState === "live" && Date.now() - lastDecodeAt >= NO_DECODE_MS) {
+      showCapsule("fail", COPY.C05);
+    }
+  }, NO_DECODE_MS);
+}
+
+async function startCamera() {
+  if (role !== "sender" || roomClosed) return;
+  setCamState("starting");
+  const ok = await scanner.start();
+  if (!ok) return;
+  setCamState("live");
+  lastDecodeAt = Date.now();
+  showCapsule("scanning", { title: "正在识别…" });
+  armNoDecodeTimer();
+  els.torch.hidden = !scanner.torchSupported();
+}
+
+function stopCamera(nextState = "intro") {
+  clearTimeout(noDecodeTimer);
+  if (scanner.active) scanner.stop();
+  if (camState === "live" || camState === "starting") setCamState(nextState);
+}
+
+// ---------- Sending ----------
+function pushPayload(payload, { force = false, source = "sim" } = {}) {
+  if (roomClosed) return false;
+  if (role !== "sender") {
+    toast("你是接收端，请先切换为发送端", "warn");
+    return false;
+  }
+  if (!payload) {
+    if (source === "sim") toast("请输入要发送的内容", "warn");
+    return false;
+  }
+  const bytes = utf8Len(payload);
+  if (bytes > MAX_PAYLOAD_BYTES) {
+    openModal(COPY.C09, { vars: { n: bytes } }); // C09
+    return false;
+  }
+  const now = Date.now();
+  if (!force && lastSent.payload === payload && now - lastSent.at < CLIENT_THROTTLE_MS) {
+    if (source === "sim") toast("1.5 秒内相同内容不重复发送（可点「强制再发一次」）", "warn");
+    return false; // camera: silently throttle repeated frames
+  }
+  const id = sock.sendScan(payload, { force });
+  if (!id) {
+    toast("未连接，发送失败", "warn");
+    return false;
+  }
+  lastSent = { payload, at: now };
+  pendingScans.set(id, { payload, force, source });
+  if (pendingScans.size > 50) pendingScans.delete(pendingScans.keys().next().value);
+  return true;
+}
+
+function forceResendLast() {
+  if (!lastPayload) {
+    toast(COPY.C12.title, "warn");
+    return;
+  }
+  pushPayload(lastPayload.payload, { force: true, source: "recent" });
+}
+
+// ---------- WS messages ----------
 function handleMessage(msg) {
-  logEvent(`← ${msg.type}${msg.code ? ` (${msg.code})` : ""}`);
   switch (msg.type) {
     case "welcome": {
       role = msg.role === "sender" ? "sender" : "receiver";
       peers.clear();
       peers.set(clientId, { clientId, role });
       for (const p of msg.peers || []) upsertPeer(p);
+      if (welcomedOnce) {
+        els.bannerReconnect.hidden = true;
+        toast(COPY.C24, "ok", 1500); // C24
+      }
+      welcomedOnce = true;
+      if (msg.lastPayload) setLastPayload(msg.lastPayload); // late join
       renderPeers();
       renderRole();
-      welcomed = true;
-      if (msg.lastPayload) showPayload(msg.lastPayload);
-      setStatus(`已入房，当前角色：${role === "sender" ? "发送端" : "接收端"}`, "ok");
       break;
     }
     case "peer_join":
       upsertPeer(msg.peer);
+      renderPeers();
+      renderRole();
       break;
     case "peer_leave":
       peers.delete(msg.clientId);
       renderPeers();
+      renderRole();
       break;
     case "role_grant": {
+      upsertPeer({ clientId: msg.clientId, role: msg.role });
       if (msg.clientId === clientId) {
-        const changed = role !== msg.role || welcomed;
-        role = msg.role;
-        renderRole();
-        if (changed) setStatus(`已切换为${role === "sender" ? "发送端" : "接收端"}`, "ok");
-      } else {
-        setStatus(`成员 ${shortId(msg.clientId)} 成为${msg.role === "sender" ? "发送端" : "接收端"}`);
+        const prev = role;
+        role = msg.role === "sender" ? "sender" : "receiver";
+        peers.set(clientId, { clientId, role });
+        if (welcomedOnce && prev !== role) {
+          toast(role === "sender" ? COPY.C14 : COPY.C15, "", 2000); // C14 / C15
+        }
       }
-      const p = peers.get(msg.clientId);
-      if (p) {
-        // Only one active sender: demote others locally.
-        if (msg.role === "sender") for (const q of peers.values()) if (q.role === "sender") q.role = "receiver";
-        p.role = msg.role;
-        renderPeers();
-      }
+      renderPeers();
+      renderRole();
       break;
     }
     case "role_deny":
-      setStatus(
-        msg.reason === "sender_taken" ? "发送端已被占用，你仍是接收端" : `角色切换被拒绝：${msg.reason || ""}`,
-        "warn",
-      );
+      if (msg.reason === "sender_taken") openModal(COPY.C13); // C13
+      else toast("角色切换被拒绝", "warn");
       renderRole();
       break;
     case "qr": {
-      showPayload({ payload: msg.payload, from: msg.from, ts: msg.ts });
+      setLastPayload({ payload: msg.payload, from: msg.from, ts: msg.ts });
       const mine = pendingScans.get(msg.msgId);
       if (mine) {
         pendingScans.delete(msg.msgId);
-        setStatus(mine.force ? "已强制再发并广播" : "已发送并广播", "ok");
-      } else if (msg.from !== clientId) {
-        setStatus(`收到来自 ${shortId(msg.from)} 的新内容`, "ok");
+        // C06 capsule: title only, so it stays a small pill over the preview.
+        if (role === "sender" && camState === "live") showCapsule("sent", { title: COPY.C06.title }, 1500);
+        else toast(mine.force ? "已强制再发一次" : COPY.C06, "ok", 1500);
       }
       break;
     }
-    case "scan_dup":
+    case "scan_dup": {
       pendingScans.delete(msg.clientMsgId);
-      setStatus("3 秒内相同内容已发送过，未重复广播（可点「强制再发」）", "warn");
+      if (role === "sender" && camState === "live") showCapsule("dup", COPY.C07, 2500); // C07
+      else toast(COPY.C07, "warn", 2500);
       break;
+    }
     case "error":
-      setStatus(ERROR_TEXT[msg.code] || `错误：${msg.code}`, "error");
+      if (msg.code === "payload_too_large") openModal(COPY.C09, { vars: { n: "?" } });
+      else if (msg.code === "rate_limited") toast("发送太频繁，请稍后再试", "warn");
+      else if (msg.code === "not_sender") toast("只有发送端可以发送", "warn");
+      else toast("发送失败，请稍后再试", "warn");
       break;
     case "room_closed":
-      roomClosed = true;
-      setConn("room_closed");
-      setStatus(`${CLOSED_TEXT[msg.reason] || "房间已关闭"}，无法再收发`, "error");
-      renderRole();
+      onRoomGone(msg.reason === "idle_ttl" || msg.reason === "absolute_ttl" ? "expired" : "closed");
       break;
+  }
+}
+
+function onRoomGone(kind) {
+  if (roomClosed) return;
+  roomClosed = true;
+  stopCamera();
+  setConn("room_closed");
+  els.bannerReconnect.hidden = true;
+  els.bannerVacant.hidden = true;
+  renderRole();
+  const copy = kind === "expired" ? COPY.C19 : kind === "not_found" ? COPY.C18 : COPY.C20;
+  openModal(copy, {
+    locked: true,
+    onPrimary: kind === "not_found" ? () => (location.href = "/") : createNewRoom,
+    onSecondary: () => (location.href = "/"),
+  });
+}
+
+async function createNewRoom() {
+  try {
+    const res = await fetch("/api/rooms", { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.code) throw new Error("create_failed");
+    try {
+      sessionStorage.setItem(`qr-room:creator:${data.code}`, "1");
+    } catch {
+      /* ignore */
+    }
+    location.href = `/r/${encodeURIComponent(data.code)}?role=sender`;
+  } catch {
+    location.href = "/";
   }
 }
 
@@ -213,121 +500,161 @@ const sock = new RoomSocket({
   role,
   clientId,
   onMessage: handleMessage,
-  onState: (state) => {
-    if (state === "not_found" || state === "room_closed") {
-      roomClosed = true;
-      setConn(state);
-      setStatus(
-        state === "not_found"
-          ? "房间不存在：请确认房间码，或回首页创建新房间"
-          : "房间已关闭或已过期，无法再收发",
-        "error",
-      );
-      renderRole();
-      return;
-    }
+  onState: (state, detail) => {
+    if (state === "not_found") return onRoomGone("not_found");
+    if (state === "room_closed") return onRoomGone(detail?.reason ? "expired" : "closed");
     if (roomClosed) return;
     setConn(state);
-    if (state === "closed") setStatus("连接断开，正在尝试重连…", "warn");
-    if (state === "gave_up") setStatus("多次重连失败，点击状态栏重试", "error");
+    if (state === "reconnecting" || (state === "closed" && welcomedOnce)) {
+      els.bannerReconnect.hidden = false; // C23
+    }
+    if (state === "open") els.bannerReconnect.hidden = true;
+    if (state === "gave_up") {
+      els.bannerReconnect.hidden = false;
+    }
   },
 });
 
+// ---------- Role switching ----------
 function claimRole(want) {
   if (roomClosed) return;
-  if (want === role) {
-    setStatus(`你已经是${want === "sender" ? "发送端" : "接收端"}`);
-    return;
+  if (want === role) return;
+  if (want === "sender") {
+    const holder = senderHolder();
+    if (holder && holder !== clientId) {
+      openModal(COPY.C13); // C13 without waiting for the server round-trip
+      return;
+    }
   }
-  if (!sock.sendRoleClaim(want)) setStatus("未连接，无法切换角色", "error");
+  if (!sock.sendRoleClaim(want)) toast("未连接，无法切换角色", "warn");
 }
+els.roleSender.addEventListener("click", () => claimRole("sender"));
+els.roleReceiver.addEventListener("click", () => claimRole("receiver"));
+els.becomeSender.addEventListener("click", () => claimRole("sender"));
 
+// ---------- Camera card buttons ----------
+els.startScan.addEventListener("click", startCamera);
+els.startScan2.addEventListener("click", startCamera);
+els.skipScan.addEventListener("click", () => setCamState("skipped"));
+els.camera.addEventListener("click", (ev) => {
+  const btn = ev.target.closest("[data-action]");
+  if (!btn) return;
+  const action = btn.dataset.action;
+  if (action === "reload") location.reload();
+  else if (action === "retry") startCamera();
+  else if (action === "to-receiver") claimRole("receiver");
+});
+let torchOn = false;
+els.torch.addEventListener("click", async () => {
+  const ok = await scanner.setTorch(!torchOn);
+  if (ok) {
+    torchOn = !torchOn;
+    els.torch.setAttribute("aria-pressed", String(torchOn));
+  }
+});
+
+// ---------- Simulate send ----------
 function updateByteCount() {
   const n = utf8Len(els.sim.value);
   els.byteCount.textContent = `${n} / ${MAX_PAYLOAD_BYTES} 字节`;
   els.byteCount.dataset.over = String(n > MAX_PAYLOAD_BYTES);
 }
-
-function sendScan(force) {
-  if (roomClosed) return;
-  if (role !== "sender") {
-    setStatus("你是接收端，请先切换为发送端", "warn");
-    return;
-  }
-  const payload = els.sim.value;
-  if (!payload) {
-    setStatus("请输入要发送的内容", "warn");
-    return;
-  }
-  if (utf8Len(payload) > MAX_PAYLOAD_BYTES) {
-    setStatus(`内容 ${utf8Len(payload)} 字节，超过 ${MAX_PAYLOAD_BYTES} 字节上限`, "error");
-    return;
-  }
-  const now = Date.now();
-  if (!force && lastSent.payload === payload && now - lastSent.at < CLIENT_THROTTLE_MS) {
-    setStatus("1.5 秒内相同内容不重复发送（可点「强制再发」）", "warn");
-    return;
-  }
-  const id = sock.sendScan(payload, { force });
-  if (!id) {
-    setStatus("未连接，发送失败", "error");
-    return;
-  }
-  lastSent = { payload, at: now };
-  pendingScans.set(id, { payload, force });
-  if (pendingScans.size > 50) pendingScans.delete(pendingScans.keys().next().value);
-  logEvent(`→ scan${force ? " (force)" : ""} ${utf8Len(payload)}B`);
-  setStatus("发送中…");
-}
-
-els.roleSender.addEventListener("click", () => claimRole("sender"));
-els.roleReceiver.addEventListener("click", () => claimRole("receiver"));
-els.send.addEventListener("click", () => sendScan(false));
-els.force.addEventListener("click", () => sendScan(true));
 els.sim.addEventListener("input", updateByteCount);
-els.conn.addEventListener("click", () => {
-  if (els.conn.dataset.state === "gave_up") sock.retryNow();
-});
+els.send.addEventListener("click", () => pushPayload(els.sim.value, { force: false, source: "sim" }));
+els.force.addEventListener("click", () => pushPayload(els.sim.value, { force: true, source: "sim" }));
+els.forceRecent.addEventListener("click", forceResendLast);
 
-els.copy.addEventListener("click", async () => {
-  const url = `${location.origin}/r/${code}`;
-  try {
-    await navigator.clipboard.writeText(url);
-    setStatus("邀请链接已复制", "ok");
-  } catch {
-    setStatus(`请手动复制：${url}`);
-  }
-});
-
-els.close.addEventListener("click", async () => {
-  if (!confirm("确定关闭房间？所有成员都会断开。")) return;
-  try {
-    const res = await fetch("/api/rooms/close", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code }),
-    });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setStatus(`关房失败：${data.error || res.status}`, "error");
+// ---------- Top bar: copy / share / back ----------
+els.copyCode.addEventListener("click", () => copyText(code));
+els.share.addEventListener("click", async () => {
+  const vars = { 房间码: groupCode(code), host: location.host };
+  const shareData = { title: COPY.C30.title, text: fmt(COPY.C30.body, vars), url: inviteUrl() };
+  if (navigator.share) {
+    try {
+      await navigator.share(shareData);
+      return;
+    } catch (e) {
+      if (e && e.name === "AbortError") return;
     }
-  } catch (e) {
-    setStatus("关房请求失败", "error");
   }
+  await copyText(inviteUrl()); // fallback: copy link + C28
 });
 
-// Init
-els.myId.textContent = `我：${shortId(clientId)}`;
+function confirmLeave() {
+  if (roomClosed) {
+    location.href = "/";
+    return;
+  }
+  openModal(COPY.C27, {
+    onPrimary: () => {
+      sock.stop();
+      stopCamera();
+      location.href = "/";
+    },
+  });
+}
+els.back.addEventListener("click", confirmLeave);
+els.leave.addEventListener("click", confirmLeave);
+
+// ---------- Close room (creator only in UI; API itself is unauthenticated in v1) ----------
+els.close.hidden = !isCreator;
+els.close.addEventListener("click", () => {
+  openModal(COPY.C26, {
+    danger: true,
+    onPrimary: async () => {
+      try {
+        const res = await fetch("/api/rooms/close", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ code }),
+        });
+        if (!res.ok) toast("关闭房间失败，请稍后再试", "warn");
+      } catch {
+        toast("关闭房间失败，请稍后再试", "warn");
+      }
+    },
+  });
+});
+
+// ---------- Receiver summary ----------
+els.expand.addEventListener("click", () => {
+  const clamped = els.summaryPayload.classList.toggle("clamped");
+  els.expand.textContent = clamped ? "展开" : "收起";
+});
+els.copyPayload.addEventListener("click", () => lastPayload && copyText(lastPayload.payload));
+els.copyFail.addEventListener("click", () => lastPayload && copyText(lastPayload.payload));
+
+// ---------- Init ----------
+setCamState("intro");
+renderRecent();
+renderReceiverQr();
+updateByteCount();
+renderRole();
 if (!validCode) {
-  els.roomCode.textContent = "(无有效房间码)";
+  els.roomCode.textContent = "(无效)";
   setConn("invalid_code");
-  setStatus("链接中没有有效的 10 位房间码，请回首页重新加入", "error");
-  renderRole();
+  onRoomGone("not_found");
 } else {
-  els.roomCode.textContent = code;
-  els.shareLink.textContent = `${location.origin}/r/${code}`;
-  renderRole();
-  updateByteCount();
+  els.roomCode.textContent = groupCode(code);
+  document.title = `房间 ${groupCode(code)} · 二维码传输`;
   sock.connect();
 }
-window.addEventListener("pagehide", () => sock.stop());
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) stopCamera("intro");
+});
+window.addEventListener("pagehide", () => {
+  sock.stop();
+  scanner.stop();
+});
+
+// Debug/testing hook (no payloads exposed): lets tests assert camera state.
+window.__qrRoom = {
+  get camState() {
+    return camState;
+  },
+  get role() {
+    return role;
+  },
+  scannerActive: () => scanner.active,
+};

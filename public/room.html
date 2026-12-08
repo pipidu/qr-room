@@ -4,73 +4,197 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <title>房间 · qr-room</title>
+  <meta name="theme-color" content="#F5F6F8" />
+  <title>房间 · 二维码传输</title>
   <link rel="stylesheet" href="/css/app.css" />
 </head>
-<body>
-  <main class="wrap">
+<body class="page-room">
+  <main class="screen">
+    <!-- R1 顶栏 -->
     <header class="topbar">
-      <a href="/" class="brand">qr-room</a>
-      <span id="conn" class="pill" data-state="connecting">连接中…</span>
+      <button id="btn-back" type="button" class="icon-btn back" aria-label="返回（离开房间）">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="code-pill">
+      <div class="topbar-code">
+        <span class="topbar-label">房间码</span>
+        <span id="room-code" class="code mono">…</span>
+      </div>
+      <button id="btn-copy-code" type="button" class="icon-btn" aria-label="复制房间码">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      </button>
+      </div>
+      <button id="btn-share" type="button" class="btn share-btn">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4l4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M5 12v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        分享
+      </button>
     </header>
 
-    <section class="card room-head">
-      <div class="label">房间码</div>
-      <div id="room-code" class="code mono">…</div>
-      <div class="share">
-        <span id="share-link" class="mono small muted"></span>
-        <button id="btn-copy" type="button" class="btn small-btn">复制链接</button>
-      </div>
-      <p id="status" class="status" role="status" aria-live="polite"></p>
+    <!-- R2 状态条 -->
+    <section class="statusbar" aria-live="polite">
+      <span class="conn"><span id="conn-dot" class="dot" data-state="connecting"></span><span id="conn-text">连接中…</span></span>
+      <span class="people">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 19c.6-3.2 2.8-5 5.5-5s4.9 1.8 5.5 5" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><circle cx="16.5" cy="9" r="2.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 14.2c2.4.2 4.2 1.8 4.8 4.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <span id="peer-count">– / 32 人</span>
+      </span>
+      <span id="my-role" class="my-role">…</span>
     </section>
 
-    <section class="card">
-      <div class="label">我的角色 <span id="my-id" class="muted small mono"></span></div>
+    <!-- 横幅：C23 重连 / C16 发送端空缺 -->
+    <div id="banner-reconnect" class="banner warn" role="status" hidden>
+      <strong>连接已断开，正在重连…</strong>
+      <span>重连后会自动恢复当前二维码。</span>
+    </div>
+    <div id="banner-vacant" class="banner vacant" role="status" hidden>
+      <div class="banner-text">
+        <strong>当前没有发送端</strong>
+        <span>你可以切换为发送端来扫码。</span>
+      </div>
+      <button id="btn-become-sender" type="button" class="btn primary">成为发送端</button>
+    </div>
+
+    <!-- R3 角色切换 -->
+    <section class="role-block">
       <div class="seg" role="group" aria-label="角色切换">
-        <button id="btn-role-sender" type="button" class="seg-btn" aria-pressed="false">发送端</button>
-        <button id="btn-role-receiver" type="button" class="seg-btn" aria-pressed="false">接收端</button>
+        <button id="btn-role-sender" type="button" class="seg-btn" aria-pressed="false"><span id="seg-sender-label">发送端</span></button>
+        <button id="btn-role-receiver" type="button" class="seg-btn" aria-pressed="false"><span id="seg-receiver-label">接收端</span></button>
       </div>
-      <p id="role-note" class="small muted">每房同时只有 1 个活跃发送端。</p>
+      <p id="role-note" class="role-note">同时仅 1 个活跃发送端</p>
     </section>
 
-    <section class="card" id="sender-panel">
-      <div class="label">模拟发送 <span class="muted small">（真机扫码将在 C5 接入）</span></div>
-      <textarea id="sim-payload" rows="3" placeholder="输入要推送的文本，例如 https://example.com" spellcheck="false"></textarea>
-      <div class="row between">
-        <span id="byte-count" class="small muted mono">0 / 2048 字节</span>
-      </div>
-      <div class="row">
-        <button id="btn-send" type="button" class="btn primary">发送</button>
-        <button id="btn-force" type="button" class="btn">强制再发</button>
-      </div>
+    <!-- 态 A · 发送端 -->
+    <section id="sender-view" class="role-view" hidden>
+      <!-- R4 摄像头预览框 -->
+      <section id="camera" class="camera" data-cam="intro" aria-label="摄像头预览">
+        <video id="video" class="camera-video" playsinline muted autoplay></video>
+        <div class="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+        <div class="scanline" aria-hidden="true"></div>
+        <button id="btn-torch" type="button" class="torch" aria-label="手电筒" aria-pressed="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3h8l-1 5h-6L8 3z" fill="currentColor"/><path d="M9 8h6v2l-1.5 2v9h-3v-9L9 10V8z" fill="currentColor"/></svg>
+        </button>
+
+        <div class="cam-card" data-for="intro">
+          <h2>需要使用摄像头</h2>
+          <p>仅在本机取景识别二维码，画面不会上传到服务器。</p>
+          <button id="btn-start-scan" type="button" class="btn primary lg">开始扫描</button>
+          <button id="btn-skip-scan" type="button" class="btn ghost">暂不开启</button>
+        </div>
+        <div class="cam-card" data-for="skipped" hidden>
+          <h2>需要使用摄像头</h2>
+          <p>仅在本机取景识别二维码，画面不会上传到服务器。</p>
+          <button id="btn-start-scan-2" type="button" class="btn primary lg">开始扫描</button>
+          <p class="cam-mini">也可以在下方「模拟发送」里输入内容推送。</p>
+        </div>
+        <div class="cam-card" data-for="starting" hidden>
+          <h2>正在打开摄像头…</h2>
+        </div>
+        <div class="cam-card" data-for="denied" hidden>
+          <h2>摄像头权限已关闭</h2>
+          <p>请在浏览器的网站设置中允许「摄像头」，然后重新加载页面。</p>
+          <button type="button" class="btn primary lg" data-action="reload">重新加载</button>
+          <button type="button" class="btn ghost" data-action="to-receiver">切换为接收端</button>
+        </div>
+        <div class="cam-card" data-for="unavailable" hidden>
+          <h2>无法打开摄像头</h2>
+          <p>请确认设备有可用的后置摄像头，并关闭正在使用摄像头的其他应用。</p>
+          <button type="button" class="btn primary lg" data-action="retry">重试</button>
+          <button type="button" class="btn ghost" data-action="to-receiver">切换为接收端</button>
+        </div>
+        <div class="cam-card" data-for="insecure" hidden>
+          <h2>当前浏览器无法使用摄像头</h2>
+          <p>请用系统浏览器通过 HTTPS 打开本页面。</p>
+          <button type="button" class="btn primary lg" data-action="to-receiver">切换为接收端</button>
+        </div>
+
+        <div id="capsule" class="capsule" data-kind="scanning" hidden>
+          <strong id="capsule-title">正在识别…</strong>
+          <span id="capsule-body"></span>
+        </div>
+      </section>
+
+      <!-- R5 最近推送 -->
+      <section class="card recent">
+        <div class="recent-head">
+          <span id="recent-label" class="small muted">最近推送</span>
+          <span id="recent-delivered" class="small ok" hidden></span>
+        </div>
+        <div id="recent-empty" class="empty-small">
+          <strong>还没有推送记录</strong>
+          <span>对准二维码即可自动识别并推送。</span>
+        </div>
+        <div id="recent-body" class="recent-body" hidden>
+          <p id="recent-payload" class="payload-text mono"></p>
+          <button id="btn-force-recent" type="button" class="btn soft">强制再发一次</button>
+        </div>
+      </section>
+
+      <!-- 模拟发送（扫码前通路，保留给无摄像头 / 测试） -->
+      <details class="card sim" id="sim-box">
+        <summary><span>模拟发送</span> <span class="muted small">（不用摄像头，直接输入内容推送）</span></summary>
+        <textarea id="sim-payload" rows="3" placeholder="输入要推送的内容，例如 https://example.com" spellcheck="false"></textarea>
+        <div class="row between">
+          <span id="byte-count" class="small muted mono">0 / 2048 字节</span>
+        </div>
+        <div class="row">
+          <button id="btn-send" type="button" class="btn primary lg">发送</button>
+          <button id="btn-force" type="button" class="btn outline lg">强制再发一次</button>
+        </div>
+      </details>
     </section>
 
-    <section class="card" id="receiver-panel">
-      <div class="label row between">
-        <span>最新内容</span>
-        <span id="latest-meta" class="small muted mono"></span>
-      </div>
-      <pre id="latest-payload" class="payload mono">（暂无）</pre>
-      <p class="small muted">此处仅以纯文本显示；二维码大图渲染将在 C6 接入。</p>
+    <!-- 态 B · 接收端 -->
+    <section id="receiver-view" class="role-view" hidden>
+      <!-- R7 大码区 -->
+      <section id="qr-area" class="card qr-area" data-state="empty">
+        <div id="qr-empty" class="qr-empty">
+          <strong>等待发送端扫码…</strong>
+          <span>发送端扫到二维码后，这里会立即显示同样内容的二维码。</span>
+        </div>
+        <canvas id="qr-canvas" class="qr-canvas" width="300" height="300" aria-label="收到的二维码" hidden></canvas>
+        <div id="qr-fail" class="qr-empty" hidden>
+          <strong>无法生成二维码</strong>
+          <span>这段内容太长或格式不支持，可以复制文本查看。</span>
+          <button id="btn-copy-fail" type="button" class="btn outline">复制文本</button>
+        </div>
+        <p id="qr-meta" class="qr-meta small muted" hidden></p>
+      </section>
+
+      <!-- R8 内容摘要 -->
+      <section class="card summary">
+        <div class="summary-text">
+          <span class="small muted">内容（纯文本）</span>
+          <p id="summary-payload" class="payload-text mono clamped">（暂无）</p>
+          <button id="btn-expand" type="button" class="link-btn" hidden>展开</button>
+        </div>
+        <button id="btn-copy-payload" type="button" class="icon-btn" aria-label="复制内容">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="11" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+        </button>
+      </section>
     </section>
 
-    <section class="card">
-      <div class="label">成员 <span id="peer-count" class="muted small"></span></div>
-      <ul id="peers" class="peers"></ul>
+    <p class="privacy small">请勿传输密码、银行卡号等敏感信息。持有房间链接的人都能进入本房间。</p>
+
+    <!-- R6 底部操作 -->
+    <section class="actions" id="actions">
+      <button id="btn-close" type="button" class="btn outline-danger xl" hidden>关闭房间</button>
+      <button id="btn-leave" type="button" class="btn outline xl">离开房间</button>
     </section>
-
-    <p class="privacy">⚠️ 勿传密码/银行卡等敏感信息。持有房间链接的人都能进入本房间。</p>
-
-    <section class="row actions">
-      <button id="btn-close" type="button" class="btn danger">关闭房间</button>
-      <a href="/" class="btn">回首页</a>
-    </section>
-
-    <details class="card small">
-      <summary>事件记录</summary>
-      <pre id="log" class="log mono"></pre>
-    </details>
   </main>
+
+  <dialog id="modal" class="modal" aria-labelledby="modal-title">
+    <h2 id="modal-title" class="modal-title"></h2>
+    <p id="modal-body" class="modal-body"></p>
+    <div class="modal-actions">
+      <button id="modal-primary" type="button" class="btn primary lg"></button>
+      <button id="modal-secondary" type="button" class="btn outline lg" hidden></button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden>
+    <strong id="toast-title"></strong>
+    <span id="toast-body"></span>
+  </div>
+
   <script type="module" src="/js/room.js"></script>
 </body>
 </html>

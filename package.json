@@ -7,7 +7,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "check": "tsc --noEmit",
-    "types": "wrangler types"
+    "types": "wrangler types",
+    "build:vendor": "esbuild build/entry-barcode-detector.js --bundle --format=esm --minify --platform=browser --target=es2020 --outfile=public/vendor/barcode-detector.mjs && esbuild build/entry-qrcode.js --bundle --format=esm --minify --platform=browser --target=es2020 --outfile=public/vendor/qrcode.mjs && cp node_modules/zxing-wasm/dist/reader/zxing_reader.wasm public/vendor/"
   },
   "devDependencies": {
     "typescript": "^5.9.3",
@@ -19,5 +20,9 @@
   "allowScripts": {
     "esbuild@0.28.2": true,
     "workerd@1.20261203.1": true
+  },
+  "dependencies": {
+    "barcode-detector": "3.2.5",
+    "qrcode": "1.5.4"
   }
 }

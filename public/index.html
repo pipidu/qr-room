@@ -4,33 +4,78 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="referrer" content="no-referrer" />
-  <title>qr-room · 二维码传输</title>
+  <meta name="theme-color" content="#F5F6F8" />
+  <title>二维码传输</title>
   <link rel="stylesheet" href="/css/app.css" />
 </head>
-<body>
-  <main class="wrap">
-    <header class="topbar">
-      <span class="brand">qr-room</span>
+<body class="page-home">
+  <main class="screen">
+    <!-- H1 品牌区 -->
+    <header class="brand-block">
+      <svg class="brand-icon" viewBox="0 0 48 48" aria-hidden="true">
+        <rect width="48" height="48" rx="13" fill="#2563EB" />
+        <g fill="none" stroke="#fff" stroke-width="2.6">
+          <rect x="9" y="9" width="12" height="12" rx="2" />
+          <rect x="27" y="9" width="12" height="12" rx="2" />
+          <rect x="9" y="27" width="12" height="12" rx="2" />
+        </g>
+        <g fill="#fff">
+          <rect x="13" y="13" width="4" height="4" />
+          <rect x="31" y="13" width="4" height="4" />
+          <rect x="13" y="31" width="4" height="4" />
+          <rect x="27" y="27" width="5" height="5" />
+          <rect x="34" y="27" width="5" height="5" />
+          <rect x="27" y="34" width="5" height="5" />
+          <rect x="34" y="34" width="5" height="5" />
+        </g>
+      </svg>
+      <h1 class="brand-name">二维码传输</h1>
     </header>
-    <h1 class="hero">扫到的二维码，实时推给同房间的人</h1>
-    <p class="muted">无账号 · 房间最长 2 小时 · 内容不入库</p>
 
+    <!-- H2 说明 -->
+    <p class="lead">用手机摄像头扫码，实时推给同房间的人，<br />对方设备会立刻生成同样内容的二维码。</p>
+    <p class="lead-accent">无需注册 · 无需下载 App</p>
+
+    <!-- H3 创建房间 -->
     <section class="card">
-      <button id="btn-create" type="button" class="btn primary big">创建房间（我是发送端）</button>
+      <h2 class="card-title">开一个新房间</h2>
+      <p class="card-sub">创建后得到 10 位房间码和邀请链接</p>
+      <button id="btn-create" type="button" class="btn primary xl">创建房间</button>
       <p id="create-result" class="status small" role="status" hidden></p>
     </section>
 
+    <div class="divider" role="separator"><span>或</span></div>
+
+    <!-- H4 加入房间 -->
     <form class="card" id="join-form" novalidate>
-      <label class="label" for="join-code">加入房间（我是接收端）</label>
-      <input id="join-code" class="code-input mono" maxlength="16" placeholder="输入 10 位房间码" autocomplete="off"
-             autocapitalize="characters" spellcheck="false" inputmode="text" />
-      <button id="btn-join" type="submit" class="btn big">加入</button>
-      <p id="join-result" class="status small" role="status" hidden></p>
+      <h2 class="card-title"><label for="join-code">加入已有房间</label></h2>
+      <p class="card-sub">输入好友发来的 10 位房间码</p>
+      <input id="join-code" class="code-input mono" placeholder="输入 10 位房间码" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" inputmode="text" aria-describedby="join-error" />
+      <p id="join-error" class="field-error" role="alert" hidden></p>
+      <button id="btn-join" type="submit" class="btn outline xl" disabled>加入房间</button>
     </form>
 
-    <p class="privacy">⚠️ 勿传密码/银行卡等敏感信息。持有房间链接的人都能进入房间。</p>
-    <p class="muted small">本地开发：<code>npm i && npm run dev</code></p>
+    <!-- H5 提示 -->
+    <aside class="tips">
+      <svg viewBox="0 0 20 20" aria-hidden="true" class="tips-icon"><circle cx="10" cy="10" r="8.2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M10 9v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="10" cy="6.2" r="1.1" fill="currentColor"/></svg>
+      <div>
+        <p>收到邀请链接？直接点开链接即可入房。</p>
+        <p>房间空闲 30 分钟或创建满 2 小时后自动关闭。</p>
+        <p class="warn">请勿传输密码、银行卡号等敏感信息。</p>
+      </div>
+    </aside>
   </main>
+
+  <dialog id="modal" class="modal" aria-labelledby="modal-title">
+    <h2 id="modal-title" class="modal-title"></h2>
+    <p id="modal-body" class="modal-body"></p>
+    <div class="modal-actions">
+      <button id="modal-primary" type="button" class="btn primary lg"></button>
+      <button id="modal-secondary" type="button" class="btn outline lg" hidden></button>
+    </div>
+  </dialog>
+
   <script type="module" src="/js/app.js"></script>
 </body>
 </html>

@@ -40,7 +40,7 @@
 
 - 房间页移动优先；角色切换按钮发送 `role_claim`，显示 grant/deny。
 - 模拟发送框：`scan` 带 UUID `clientMsgId`；「强制再发」带 `force: true`；前端同内容 1.5s 节流。
-- 接收区 payload 只用 `textContent` 渲染；二维码大图在 C6。
+- 接收区 payload 只用 `textContent` 渲染；二维码大图（C6）已接入：本机 `qrcode` 生成。发送端摄像头扫码（C5）已接入：`barcode-detector`。
 - 断线轻量重连（指数退避，最多 5 次）；同一 `clientId` 重连时服务端替换旧连接并保留其发送端角色。
 - 房间只由 `POST /api/rooms` 创建；WS 升级对不存在的房间返回 404，不懒创建。
 - 关房接口 v1 无鉴权：知道房间码即可关房。
