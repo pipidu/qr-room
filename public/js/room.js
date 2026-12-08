@@ -7,7 +7,8 @@ import { renderQr } from "./qr-render.js";
 const MAX_PAYLOAD_BYTES = 2048;
 const SIM_THROTTLE_MS = 1500; // simulate-send: double-tap guard for the same content within 1.5s
 const MAX_PEERS = 32;
-const NO_DECODE_MS = 8000; // show C05 capsule after this long without a decode
+const NO_DECODE_MS = 8000; // after this long without a decode, show a brief C05 hint (outside the preview)
+const NO_DECODE_HINT_MS = 3000; // C8: the hint is brief, never a permanent overlay
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -345,7 +346,8 @@ function armNoDecodeTimer() {
   clearTimeout(noDecodeTimer);
   noDecodeTimer = setTimeout(() => {
     if (camState === "live" && Date.now() - lastDecodeAt >= NO_DECODE_MS) {
-      showCapsule("fail", COPY.C05);
+      // C8: brief, title-only hint below the preview; the viewfinder stays clear.
+      showCapsule("fail", { title: COPY.C05.title }, NO_DECODE_HINT_MS);
     }
   }, NO_DECODE_MS);
 }
@@ -358,7 +360,8 @@ async function startCamera() {
   setCamState("live");
   setupZoom();
   lastDecodeAt = Date.now();
-  showCapsule("scanning", { title: "正在识别…" });
+  // C8: no permanent "正在识别…" pill; the scan line already indicates scanning.
+  hideCapsule();
   armNoDecodeTimer();
   els.torch.hidden = !scanner.torchSupported();
 }
@@ -466,7 +469,7 @@ function handleMessage(msg) {
       const mine = pendingScans.get(msg.msgId);
       if (mine) {
         pendingScans.delete(msg.msgId);
-        // C06 capsule: title only, so it stays a small pill over the preview.
+        // C06 capsule: title only, shown below the preview (C8), auto-hides.
         if (role === "sender" && camState === "live") showCapsule("sent", { title: COPY.C06.title }, 1500);
         else toast(mine.force ? "已强制再发一次" : COPY.C06, "ok", 1500);
       }
@@ -474,7 +477,7 @@ function handleMessage(msg) {
     }
     case "scan_dup": {
       pendingScans.delete(msg.clientMsgId);
-      if (role === "sender" && camState === "live") showCapsule("dup", COPY.C07, 2500); // C07
+      if (role === "sender" && camState === "live") showCapsule("dup", { title: COPY.C07.title }, 2500); // C07, title only (C8: one line)
       else toast(COPY.C07, "warn", 2500);
       break;
     }

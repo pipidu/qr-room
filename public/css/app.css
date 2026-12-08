@@ -327,26 +327,22 @@ a { color: inherit; }
 .torch svg { width: 22px; height: 22px; }
 
 .capsule {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
-  max-width: calc(100% - 28px);
-  padding: 7px 16px;
-  background: rgba(17, 24, 39, 0.82);
+  /* C8: status line sits outside the preview (below it), in normal flow, so it never covers the viewfinder. */
+  align-self: center;
+  max-width: 100%;
+  padding: 5px 14px;
+  background: rgba(17, 24, 39, 0.88);
   color: #fff;
-  font-size: 14px;
+  font-size: 13px;
   text-align: center;
-  z-index: 2;
   width: max-content;
-  border-radius: 16px;
+  border-radius: 999px;
   line-height: 1.4;
 }
 .capsule strong { font-weight: 600; }
 .capsule span:empty { display: none; }
 .capsule[data-kind="sent"] { background: rgba(21, 128, 61, 0.92); }
 .capsule[data-kind="dup"], .capsule[data-kind="fail"] { background: rgba(146, 64, 14, 0.92); }
-.capsule[data-kind="dup"] span, .capsule[data-kind="fail"] span { display: block; font-size: 12.5px; margin-top: 2px; }
 
 /* ---------- R5 recent ---------- */
 .recent-head { display: flex; justify-content: space-between; align-items: center; }
@@ -480,36 +476,43 @@ a { color: inherit; }
 .page-room .recent { padding: 12px 16px; gap: 6px; }
 .page-room .sim { padding: 12px 16px; }
 
-/* ---------- Camera permission tip (overlay, top-left of preview) ---------- */
-.cam-tip {
+/* ---------- C8: camera block = preview + permission tip (icon over preview, panel below) + status line ---------- */
+.cam-block { position: relative; display: flex; flex-direction: column; gap: 0; }
+/* spacing only when the tip panel / status line is actually shown, so the collapsed layout is unchanged */
+.cam-tip[open] .cam-tip-panel, .cam-block > .capsule { margin-top: 6px; }
+
+/* Camera permission tip: summary is a small round icon in the preview's top-left corner;
+   the expanded panel is in normal flow below the preview, so it never covers 开始扫描 or the viewfinder. */
+.cam-tip { font-size: 12.5px; }
+.cam-tip summary {
   position: absolute;
   top: 10px;
   left: 10px;
-  right: 64px;
-  z-index: 3;
-  color: #fff;
-  font-size: 12.5px;
-}
-.cam-tip summary {
+  z-index: 4;
+  width: 36px;
+  height: 36px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 6px 10px;
-  border-radius: 999px;
-  background: rgba(0, 0, 0, 0.55);
+  justify-content: center;
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  color: #fff;
+  font-size: 17px;
+  line-height: 1;
   cursor: pointer;
   list-style: none;
 }
 .cam-tip summary::-webkit-details-marker { display: none; }
-.cam-tip[open] {
-  right: 10px;
+.cam-tip summary::marker { content: ""; }
+.cam-tip[open] summary { background: rgba(37, 99, 235, 0.85); }
+.cam-tip-panel {
   padding: 10px 12px;
   border-radius: 14px;
-  background: rgba(17, 24, 39, 0.94);
+  background: #1f2937;
+  color: #e5e7eb;
 }
-.cam-tip[open] summary { padding: 0 0 6px; background: none; font-weight: 600; }
-.cam-tip ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; color: #e5e7eb; }
+.cam-tip-title { display: block; margin-bottom: 4px; color: #fff; font-weight: 600; font-size: 13px; }
+.cam-tip ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; line-height: 1.45; }
 
 /* ---------- Camera zoom (slider + pinch) ---------- */
 .camera-video { transform-origin: center center; transition: transform 0.08s linear; }
@@ -543,5 +546,3 @@ a { color: inherit; }
 .zoom-ctl input[type="range"] { flex: 1; min-width: 0; accent-color: #60a5fa; height: 28px; }
 .zoom-val { flex: none; font-size: 12.5px; min-width: 38px; text-align: right; }
 .camera { touch-action: pan-y; } /* one-finger scroll stays; two-finger pinch handled by JS */
-.camera .capsule { bottom: 58px; }
-.camera:not([data-cam="live"]) .capsule { bottom: 14px; }

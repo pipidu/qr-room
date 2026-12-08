@@ -68,6 +68,7 @@
     <!-- 态 A · 发送端 -->
     <section id="sender-view" class="role-view" hidden>
       <!-- R4 摄像头预览框 -->
+      <div class="cam-block">
       <section id="camera" class="camera" data-cam="intro" aria-label="摄像头预览">
         <video id="video" class="camera-video" playsinline muted autoplay></video>
         <div class="corners" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
@@ -117,22 +118,27 @@
           <span id="zoom-val" class="zoom-val mono">1.0×</span>
         </div>
 
-        <!-- 摄像头权限提示（老板追加：安卓悬浮窗/气泡导致系统拒绝授权） -->
+      </section>
+
+        <!-- C8: 摄像头权限提示 —— 预览左上角只留一个小圆图标；展开内容在预览外（下方），不挡取景中心和「开始扫描」 -->
         <details class="cam-tip" id="cam-tip">
-          <summary><span class="cam-tip-icon" aria-hidden="true">📷</span><span>扫码需要摄像头权限 · 弹窗无法授权？</span></summary>
+          <summary aria-label="摄像头权限提示：扫码需要摄像头权限，弹窗无法授权？" title="摄像头权限提示"><span class="cam-tip-icon" aria-hidden="true">📷</span></summary>
+          <div class="cam-tip-panel">
+          <strong class="cam-tip-title">扫码需要摄像头权限 · 弹窗无法授权？</strong>
           <ul>
           <li>点「开始扫描」后请在系统弹窗中选择允许。</li>
           <li>若提示「此网站无法请求您授权」或「请关闭来自其他应用的所有气泡或叠加层」：先关掉其他 App 的悬浮窗/气泡；关不掉时，到系统设置里关闭该 App 的「显示在其他应用上层」权限。</li>
           <li>仍无法开启：可用下方「模拟发送」直接输入内容推送，或换一台手机当发送端。</li>
           <li>在微信内打开时，请改用系统浏览器打开本页。</li>
           </ul>
+          </div>
         </details>
-
-        <div id="capsule" class="capsule" data-kind="scanning" hidden>
-          <strong id="capsule-title">正在识别…</strong>
+        <!-- C8: 状态提示移到预览外（预览下方一行），不再盖在取景画面上 -->
+        <div id="capsule" class="capsule" data-kind="scanning" role="status" aria-live="polite" hidden>
+          <strong id="capsule-title"></strong>
           <span id="capsule-body"></span>
         </div>
-      </section>
+      </div>
 
     <!-- R5 最近推送 -->
       <section class="card recent">
