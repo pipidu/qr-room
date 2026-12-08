@@ -169,10 +169,29 @@ export default {
       return handleWs(request, env);
     }
 
-    // Room page: serve room.html for /r/{code}
+    // Room page: keep /r/{code} in the browser; serve static room UI without
+    // following Assets' .html → extensionless redirect (which would drop the code).
     if (/^\/r\/[0-9A-HJKMNP-TV-Z]{10}$/i.test(path)) {
-      const roomUrl = new URL("/room.html", url.origin);
-      return env.ASSETS.fetch(new Request(roomUrl.toString(), request));
+      const assetRes = await env.ASSETS.fetch(
+        new Request(new URL("/room", url.origin), request),
+      );
+      // Assets may 307 /room.html → /room; either way return body at /r/{code}.
+      if (assetRes.status >= 300 && assetRes.status < 400) {
+        const loc = assetRes.headers.get("Location");
+        if (loc) {
+          const followed = await env.ASSETS.fetch(
+            new Request(new URL(loc, url.origin), request),
+          );
+          return new Response(followed.body, {
+            status: followed.status,
+            headers: followed.headers,
+          });
+        }
+      }
+      return new Response(assetRes.body, {
+        status: assetRes.status === 307 ? 200 : assetRes.status,
+        headers: assetRes.headers,
+      });
     }
 
     return env.ASSETS.fetch(request);
