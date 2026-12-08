@@ -1,0 +1,14 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.45;
+}
+body { margin: 0; }
+.wrap { max-width: 28rem; margin: 0 auto; padding: 1.25rem; }
+.card { display: grid; gap: 0.5rem; margin: 1rem 0; padding: 1rem; border: 1px solid #8884; border-radius: 0.75rem; }
+button, input { font: inherit; padding: 0.55rem 0.75rem; }
+.muted { color: #666; }
+.small { font-size: 0.85rem; }
+.mono { font-family: ui-monospace, monospace; word-break: break-all; }
+.log { max-height: 12rem; overflow: auto; font-size: 0.75rem; background: #8881; padding: 0.5rem; border-radius: 0.5rem; }
+a { color: inherit; }

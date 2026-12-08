@@ -1,0 +1,23 @@
+{
+  "name": "qr-room",
+  "version": "0.1.0",
+  "description": "QR room · phone-to-phone QR payload relay via Durable Object Hibernation WebSocket",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "check": "tsc --noEmit",
+    "types": "wrangler types"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.3",
+    "wrangler": "^4.157.0"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261203.1": true
+  }
+}

@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>qr-room · 二维码传输</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <main class="wrap">
+    <h1>qr-room</h1>
+    <p class="muted">手机扫码实时推到同房间其他设备。无账号 · v1 骨架。</p>
+    <section class="card">
+      <button id="btn-create" type="button">创建房间</button>
+      <p id="create-result" class="mono" hidden></p>
+    </section>
+    <section class="card">
+      <label for="join-code">房间码</label>
+      <input id="join-code" maxlength="14" placeholder="10 位房间码" autocomplete="off" />
+      <button id="btn-join" type="button">加入</button>
+      <p id="join-result" class="mono" hidden></p>
+    </section>
+    <p class="muted small">本地开发：<code>npm i && npm run dev</code> · 勿传密码等敏感信息</p>
+  </main>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

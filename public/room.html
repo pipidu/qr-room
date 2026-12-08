@@ -1,0 +1,24 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>房间 · qr-room</title>
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body>
+  <main class="wrap">
+    <h1>房间</h1>
+    <p id="room-code" class="mono">…</p>
+    <p id="status" class="muted">连接中…</p>
+    <p id="role" class="muted"></p>
+    <p id="peers" class="muted small"></p>
+    <section class="card">
+      <button id="btn-close" type="button">关闭房间</button>
+      <a href="/">回首页</a>
+    </section>
+    <pre id="log" class="log mono"></pre>
+  </main>
+  <script type="module" src="/js/room.js"></script>
+</body>
+</html>
