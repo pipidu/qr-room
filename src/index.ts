@@ -1,8 +1,26 @@
 import { generateRoomCode, isValidRoomCode, normalizeRoomCode } from "./codes";
 import { Room } from "./room";
-import { ABSOLUTE_TTL_MS } from "./types";
+import { ABSOLUTE_TTL_MS, IP_RATE_LIMIT, IP_RATE_WINDOW_MS } from "./types";
+import { clientIp, SlidingWindowLimiter } from "./ratelimit";
 
 export { Room };
+
+/** Per-IP sliding window for join + WS upgrade attempts (per-isolate memory, v1). */
+const ipJoinLimiter = new SlidingWindowLimiter(IP_RATE_LIMIT, IP_RATE_WINDOW_MS);
+
+function tooManyRequests(): Response {
+  return Response.json(
+    { error: "rate_limited" },
+    {
+      status: 429,
+      headers: {
+        "access-control-allow-origin": "*",
+        "cache-control": "no-store",
+        "retry-after": String(Math.ceil(IP_RATE_WINDOW_MS / 1000)),
+      },
+    },
+  );
+}
 
 function json(data: unknown, status = 200): Response {
   return Response.json(data, {
@@ -68,6 +86,10 @@ async function joinRoom(env: Env, body: { code?: string }): Promise<Response> {
   return json({ ok: true, ...data });
 }
 
+/**
+ * Close room. v1 has NO auth: anyone who knows the room code can close it
+ * (holding the code/link ≈ being in the room). A creator token is optional later.
+ */
 async function closeRoom(env: Env, body: { code?: string }): Promise<Response> {
   const code = normalizeRoomCode(body.code ?? "");
   if (!isValidRoomCode(code)) {
@@ -99,6 +121,7 @@ async function handleApi(
   }
 
   if (path === "/api/rooms/join" && request.method === "POST") {
+    if (!ipJoinLimiter.allow(clientIp(request))) return tooManyRequests();
     const body = (await request.json().catch(() => ({}))) as { code?: string };
     return joinRoom(env, body);
   }
@@ -117,6 +140,7 @@ async function handleApi(
   // GET join check: /api/rooms/{code}
   const getMatch = path.match(/^\/api\/rooms\/([0-9A-HJKMNP-TV-Z]{10})$/i);
   if (getMatch && request.method === "GET") {
+    if (!ipJoinLimiter.allow(clientIp(request))) return tooManyRequests();
     return joinRoom(env, { code: getMatch[1] });
   }
 
@@ -124,6 +148,12 @@ async function handleApi(
 }
 
 async function handleWs(request: Request, env: Env): Promise<Response> {
+  if (!ipJoinLimiter.allow(clientIp(request))) {
+    return new Response("Too many requests", {
+      status: 429,
+      headers: { "retry-after": String(Math.ceil(IP_RATE_WINDOW_MS / 1000)) },
+    });
+  }
   if (request.method !== "GET") {
     return new Response("Method not allowed", { status: 405 });
   }
@@ -141,11 +171,16 @@ async function handleWs(request: Request, env: Env): Promise<Response> {
   const statusRes = await stub.fetch(
     new Request("https://room.internal/internal/status", { method: "GET" }),
   );
+  // Only rooms created via POST /api/rooms may be joined over WS.
+  if (statusRes.status === 404) {
+    return new Response("Room not found", { status: 404 });
+  }
   if (statusRes.status === 410) {
     return new Response("Room closed or expired", { status: 410 });
   }
-  // Forward upgrade to DO (404 on status means not inited yet — still allow,
-  // DO will lazy-init; prefer create-first flow)
+  if (!statusRes.ok) {
+    return new Response("Room unavailable", { status: 502 });
+  }
   return stub.fetch(request);
 }
 

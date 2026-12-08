@@ -1,16 +1,24 @@
 import { DurableObject } from "cloudflare:workers";
 import { isValidRoomCode } from "./codes";
+import { logEvent, roomTag } from "./log";
 import {
   assertPayloadSize,
+  frameByteLength,
   jsonSend,
   parseClientMessage,
+  sha256Hex,
   type ClientHello,
+  type ClientRoleClaim,
   type ClientScan,
   type ServerMessage,
 } from "./protocol";
 import {
   ABSOLUTE_TTL_MS,
   DEDUPE_WINDOW_MS,
+  MAX_FRAME_BYTES,
+  MAX_PAYLOAD_BYTES,
+  ROOM_RATE_LIMIT,
+  ROOM_RATE_WINDOW_MS,
   IDLE_TTL_MS,
   MAX_CONNECTIONS,
   type LastPayload,
@@ -24,7 +32,12 @@ const META_KEY = "meta";
 const LAST_PAYLOAD_KEY = "lastPayload";
 const DEDUPE_KEY = "dedupe";
 
-type DedupeState = { hash: string; at: number };
+/** sha256(payload) → lastBroadcastAt (epoch ms), pruned to DEDUPE_WINDOW_MS. */
+type DedupeMap = Record<string, number>;
+/** Legacy single-entry shape from C2; migrated on read. */
+type LegacyDedupe = { hash: string; at: number };
+
+const MAX_DEDUPE_ENTRIES = 64;
 
 /**
  * Room Durable Object — one instance per roomCode (DO name === code).
@@ -32,6 +45,7 @@ type DedupeState = { hash: string; at: number };
  */
 export class Room extends DurableObject<Env> {
   private sessions = new Map<WebSocket, SessionAttachment>();
+  private bizTimes: number[] = [];
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -149,8 +163,12 @@ export class Room extends DurableObject<Env> {
       return new Response("Invalid room code", { status: 400 });
     }
 
-    const meta = await this.ensureOpenMeta(room);
+    // Never lazy-create: the room must have been created via POST /api/rooms.
+    const meta = await this.getMeta();
     if (!meta) {
+      return new Response("Room not found", { status: 404 });
+    }
+    if (meta.closed || Date.now() >= meta.expiresAtAbsolute) {
       return new Response("Room closed or expired", { status: 410 });
     }
     if (this.sessions.size >= MAX_CONNECTIONS) {
@@ -179,38 +197,54 @@ export class Room extends DurableObject<Env> {
   }
 
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    // Oversize raw frames: reject before any parsing; never log the body.
+    const frameBytes = frameByteLength(message);
+    if (frameBytes > MAX_FRAME_BYTES) {
+      this.sendError(ws, "frame_too_large", `Frame ${frameBytes} bytes exceeds ${MAX_FRAME_BYTES}`);
+      logEvent({ event: "ws_frame_rejected", code: "frame_too_large", bytes: frameBytes });
+      return;
+    }
     if (typeof message !== "string") {
-      this.sendError(ws, "invalid_frame", "Binary frames not supported");
+      this.sendError(ws, "bad_message", "Binary frames not supported");
       return;
     }
-    const msg = parseClientMessage(message);
-    if (!msg) {
-      this.sendError(ws, "invalid_json", "Could not parse message");
+    const parsed = parseClientMessage(message);
+    if (!parsed.ok) {
+      this.sendError(ws, "bad_message", parsed.message);
       return;
     }
-
-    // Log type + length only — never payload contents
-    console.log(
-      JSON.stringify({
-        evt: "ws_msg",
-        type: msg.type,
-        bytes: new TextEncoder().encode(message).byteLength,
-      }),
-    );
+    const msg = parsed.msg;
 
     switch (msg.type) {
       case "hello":
-        await this.onHello(ws, msg as ClientHello);
+        await this.onHello(ws, msg);
         break;
       case "scan":
-        await this.onScan(ws, msg as ClientScan);
+        if (this.hitRoomRateLimit(ws)) return;
+        await this.onScan(ws, msg);
         break;
       case "role_claim":
-        await this.onRoleClaim(ws, msg as { type: "role_claim"; role: SessionRole });
+        if (this.hitRoomRateLimit(ws)) return;
+        await this.onRoleClaim(ws, msg);
         break;
-      default:
-        this.sendError(ws, "unknown_type", `Unknown type: ${msg.type}`);
     }
+  }
+
+  /**
+   * Per-room business-message rate limit (scan + role_claim), sliding 1s window.
+   * In-memory: hibernation resets it, which only relaxes the limit.
+   * Returns true (and replies rate_limited) when the message must be dropped.
+   */
+  private hitRoomRateLimit(ws: WebSocket): boolean {
+    const now = Date.now();
+    const cutoff = now - ROOM_RATE_WINDOW_MS;
+    this.bizTimes = this.bizTimes.filter((t) => t > cutoff);
+    if (this.bizTimes.length >= ROOM_RATE_LIMIT) {
+      this.sendError(ws, "rate_limited", `At most ${ROOM_RATE_LIMIT} messages per second per room`);
+      return true;
+    }
+    this.bizTimes.push(now);
+    return false;
   }
 
   async webSocketClose(
@@ -221,7 +255,11 @@ export class Room extends DurableObject<Env> {
   ): Promise<void> {
     const att = this.sessions.get(ws);
     this.sessions.delete(ws);
-    if (att?.clientId) {
+    // Replaced by a newer socket of the same client: keep presence and sender role.
+    const replaced =
+      !!att?.clientId &&
+      [...this.sessions.values()].some((a) => a.clientId === att.clientId);
+    if (att?.clientId && !replaced) {
       this.broadcastExcept(ws, {
         type: "peer_leave",
         clientId: att.clientId,
@@ -304,6 +342,23 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.put(META_KEY, meta);
     }
 
+    // Re-hello (e.g. client reconnect) must not silently drop an owned sender role.
+    if (att.role !== "sender" && meta.senderId === att.clientId) {
+      att.role = "sender";
+    }
+
+    // Same clientId reconnected on a new socket: drop the stale socket so peers are not duplicated.
+    for (const [other, oatt] of this.sessions) {
+      if (other !== ws && oatt.clientId === att.clientId) {
+        this.sessions.delete(other);
+        try {
+          other.close(4000, "replaced");
+        } catch {
+          /* already closed */
+        }
+      }
+    }
+
     ws.serializeAttachment(att);
     this.sessions.set(ws, att);
 
@@ -346,36 +401,26 @@ export class Room extends DurableObject<Env> {
       jsonSend(ws, { type: "room_closed", reason: "closed" });
       return;
     }
-    if (typeof msg.payload !== "string") {
-      this.sendError(ws, "bad_scan", "payload required");
-      return;
-    }
     const size = assertPayloadSize(msg.payload);
     if (!size.ok) {
       this.sendError(
         ws,
         "payload_too_large",
-        `Payload ${size.bytes} bytes exceeds ${2048}`,
+        `Payload ${size.bytes} bytes exceeds ${MAX_PAYLOAD_BYTES}`,
       );
       return;
     }
 
     const hash = await sha256Hex(msg.payload);
-    const dedupe =
-      (await this.ctx.storage.get<DedupeState>(DEDUPE_KEY)) ?? null;
     const now = Date.now();
-    if (
-      !msg.force &&
-      dedupe &&
-      dedupe.hash === hash &&
-      now - dedupe.at < DEDUPE_WINDOW_MS
-    ) {
-      jsonSend(ws, {
-        type: "scan_dup",
-        clientMsgId: msg.clientMsgId ?? "",
-      });
+    const dedupe = await this.getDedupe(now);
+    const last = dedupe[hash];
+    // force bypasses dedupe once, but it already counted toward the rate limit.
+    if (!msg.force && last !== undefined && now - last < DEDUPE_WINDOW_MS) {
+      jsonSend(ws, { type: "scan_dup", clientMsgId: msg.clientMsgId });
       return;
     }
+    dedupe[hash] = now;
 
     const qr: LastPayload = {
       payload: msg.payload,
@@ -384,7 +429,7 @@ export class Room extends DurableObject<Env> {
       ts: now,
     };
     await this.ctx.storage.put(LAST_PAYLOAD_KEY, qr);
-    await this.ctx.storage.put(DEDUPE_KEY, { hash, at: now } satisfies DedupeState);
+    await this.ctx.storage.put(DEDUPE_KEY, dedupe);
 
     // Broadcast to everyone including sender (receivers need it; sender may ignore)
     this.broadcastAll({
@@ -395,21 +440,17 @@ export class Room extends DurableObject<Env> {
       ts: qr.ts,
     });
 
-    console.log(
-      JSON.stringify({
-        evt: "scan_broadcast",
-        bytes: size.ok ? new TextEncoder().encode(msg.payload).byteLength : 0,
-        msgId: qr.msgId,
-      }),
-    );
+    logEvent({
+      event: "scan_broadcast",
+      roomPrefix: await roomTag(meta.code),
+      msgType: "scan",
+      bytes: size.bytes,
+    });
 
     await this.touchActivity();
   }
 
-  private async onRoleClaim(
-    ws: WebSocket,
-    msg: { type: "role_claim"; role: SessionRole },
-  ): Promise<void> {
+  private async onRoleClaim(ws: WebSocket, msg: ClientRoleClaim): Promise<void> {
     const att = this.sessions.get(ws);
     if (!att?.clientId) {
       this.sendError(ws, "not_ready", "Send hello first");
@@ -454,6 +495,10 @@ export class Room extends DurableObject<Env> {
         role: "receiver",
         clientId: att.clientId,
       });
+      this.broadcastExcept(ws, {
+        type: "peer_join",
+        peer: { clientId: att.clientId, role: "receiver", name: att.name },
+      });
     }
     await this.touchActivity();
   }
@@ -479,31 +524,31 @@ export class Room extends DurableObject<Env> {
       }
     }
     this.sessions.clear();
-    console.log(JSON.stringify({ evt: "room_closed", reason }));
+    logEvent({ event: "room_closed", roomPrefix: await roomTag(meta?.code), code: reason });
   }
 
-  private async ensureOpenMeta(code: string): Promise<RoomMeta | null> {
-    let meta = await this.getMeta();
-    if (!meta) {
-      // Lazy init if WS arrives without prior POST (still set absolute TTL)
-      const now = Date.now();
-      meta = {
-        code,
-        createdAt: now,
-        expiresAtAbsolute: now + ABSOLUTE_TTL_MS,
-        closed: false,
-        lastActivityAt: now,
-        senderId: null,
-        creatorId: null,
-      };
-      await this.ctx.storage.put(META_KEY, meta);
-      await this.rescheduleAlarms(meta);
-      return meta;
+  /** Read dedupe map (migrating legacy shape) and drop entries outside the window. */
+  private async getDedupe(now: number): Promise<DedupeMap> {
+    const raw = await this.ctx.storage.get<DedupeMap | LegacyDedupe>(DEDUPE_KEY);
+    const map: DedupeMap = {};
+    if (raw && typeof raw === "object") {
+      if (typeof (raw as LegacyDedupe).hash === "string" && typeof (raw as LegacyDedupe).at === "number") {
+        map[(raw as LegacyDedupe).hash] = (raw as LegacyDedupe).at;
+      } else {
+        for (const [k, v] of Object.entries(raw)) {
+          if (typeof v === "number") map[k] = v;
+        }
+      }
     }
-    if (meta.closed || Date.now() >= meta.expiresAtAbsolute) {
-      return null;
+    for (const [k, at] of Object.entries(map)) {
+      if (now - at >= DEDUPE_WINDOW_MS) delete map[k];
     }
-    return meta;
+    const keys = Object.keys(map);
+    if (keys.length > MAX_DEDUPE_ENTRIES) {
+      keys.sort((a, b) => map[a]! - map[b]!);
+      for (const k of keys.slice(0, keys.length - MAX_DEDUPE_ENTRIES)) delete map[k];
+    }
+    return map;
   }
 
   private async getMeta(): Promise<RoomMeta | null> {
@@ -571,12 +616,3 @@ export class Room extends DurableObject<Env> {
   }
 }
 
-async function sha256Hex(text: string): Promise<string> {
-  const buf = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(text),
-  );
-  return [...new Uint8Array(buf)]
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}

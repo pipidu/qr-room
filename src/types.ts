@@ -42,3 +42,15 @@ export const MAX_CONNECTIONS = 32;
 export const MAX_PAYLOAD_BYTES = 2048;
 /** Server-side same-content dedupe window. */
 export const DEDUPE_WINDOW_MS = 3000;
+/** Reject raw WS text frames larger than this (UTF-8 bytes) before parsing. */
+export const MAX_FRAME_BYTES = 8 * 1024;
+/** Max length (UTF-16 code units) of clientId / clientMsgId. */
+export const MAX_ID_LEN = 128;
+/** Max length of optional display name. */
+export const MAX_NAME_LEN = 64;
+/** Per-room business messages (scan + role_claim) allowed per second. */
+export const ROOM_RATE_LIMIT = 5;
+export const ROOM_RATE_WINDOW_MS = 1000;
+/** Per-IP join / WS-upgrade attempts allowed per minute (Worker isolate memory). */
+export const IP_RATE_LIMIT = 30;
+export const IP_RATE_WINDOW_MS = 60 * 1000;
