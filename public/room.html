@@ -2,22 +2,74 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>房间 · qr-room</title>
   <link rel="stylesheet" href="/css/app.css" />
 </head>
 <body>
   <main class="wrap">
-    <h1>房间</h1>
-    <p id="room-code" class="mono">…</p>
-    <p id="status" class="muted">连接中…</p>
-    <p id="role" class="muted"></p>
-    <p id="peers" class="muted small"></p>
-    <section class="card">
-      <button id="btn-close" type="button">关闭房间</button>
-      <a href="/">回首页</a>
+    <header class="topbar">
+      <a href="/" class="brand">qr-room</a>
+      <span id="conn" class="pill" data-state="connecting">连接中…</span>
+    </header>
+
+    <section class="card room-head">
+      <div class="label">房间码</div>
+      <div id="room-code" class="code mono">…</div>
+      <div class="share">
+        <span id="share-link" class="mono small muted"></span>
+        <button id="btn-copy" type="button" class="btn small-btn">复制链接</button>
+      </div>
+      <p id="status" class="status" role="status" aria-live="polite"></p>
     </section>
-    <pre id="log" class="log mono"></pre>
+
+    <section class="card">
+      <div class="label">我的角色 <span id="my-id" class="muted small mono"></span></div>
+      <div class="seg" role="group" aria-label="角色切换">
+        <button id="btn-role-sender" type="button" class="seg-btn" aria-pressed="false">发送端</button>
+        <button id="btn-role-receiver" type="button" class="seg-btn" aria-pressed="false">接收端</button>
+      </div>
+      <p id="role-note" class="small muted">每房同时只有 1 个活跃发送端。</p>
+    </section>
+
+    <section class="card" id="sender-panel">
+      <div class="label">模拟发送 <span class="muted small">（真机扫码将在 C5 接入）</span></div>
+      <textarea id="sim-payload" rows="3" placeholder="输入要推送的文本，例如 https://example.com" spellcheck="false"></textarea>
+      <div class="row between">
+        <span id="byte-count" class="small muted mono">0 / 2048 字节</span>
+      </div>
+      <div class="row">
+        <button id="btn-send" type="button" class="btn primary">发送</button>
+        <button id="btn-force" type="button" class="btn">强制再发</button>
+      </div>
+    </section>
+
+    <section class="card" id="receiver-panel">
+      <div class="label row between">
+        <span>最新内容</span>
+        <span id="latest-meta" class="small muted mono"></span>
+      </div>
+      <pre id="latest-payload" class="payload mono">（暂无）</pre>
+      <p class="small muted">此处仅以纯文本显示；二维码大图渲染将在 C6 接入。</p>
+    </section>
+
+    <section class="card">
+      <div class="label">成员 <span id="peer-count" class="muted small"></span></div>
+      <ul id="peers" class="peers"></ul>
+    </section>
+
+    <p class="privacy">⚠️ 勿传密码/银行卡等敏感信息。持有房间链接的人都能进入本房间。</p>
+
+    <section class="row actions">
+      <button id="btn-close" type="button" class="btn danger">关闭房间</button>
+      <a href="/" class="btn">回首页</a>
+    </section>
+
+    <details class="card small">
+      <summary>事件记录</summary>
+      <pre id="log" class="log mono"></pre>
+    </details>
   </main>
   <script type="module" src="/js/room.js"></script>
 </body>

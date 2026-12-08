@@ -2,25 +2,34 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
   <title>qr-room · 二维码传输</title>
   <link rel="stylesheet" href="/css/app.css" />
 </head>
 <body>
   <main class="wrap">
-    <h1>qr-room</h1>
-    <p class="muted">手机扫码实时推到同房间其他设备。无账号 · v1 骨架。</p>
+    <header class="topbar">
+      <span class="brand">qr-room</span>
+    </header>
+    <h1 class="hero">扫到的二维码，实时推给同房间的人</h1>
+    <p class="muted">无账号 · 房间最长 2 小时 · 内容不入库</p>
+
     <section class="card">
-      <button id="btn-create" type="button">创建房间</button>
-      <p id="create-result" class="mono" hidden></p>
+      <button id="btn-create" type="button" class="btn primary big">创建房间（我是发送端）</button>
+      <p id="create-result" class="status small" role="status" hidden></p>
     </section>
-    <section class="card">
-      <label for="join-code">房间码</label>
-      <input id="join-code" maxlength="14" placeholder="10 位房间码" autocomplete="off" />
-      <button id="btn-join" type="button">加入</button>
-      <p id="join-result" class="mono" hidden></p>
-    </section>
-    <p class="muted small">本地开发：<code>npm i && npm run dev</code> · 勿传密码等敏感信息</p>
+
+    <form class="card" id="join-form" novalidate>
+      <label class="label" for="join-code">加入房间（我是接收端）</label>
+      <input id="join-code" class="code-input mono" maxlength="16" placeholder="输入 10 位房间码" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" inputmode="text" />
+      <button id="btn-join" type="submit" class="btn big">加入</button>
+      <p id="join-result" class="status small" role="status" hidden></p>
+    </form>
+
+    <p class="privacy">⚠️ 勿传密码/银行卡等敏感信息。持有房间链接的人都能进入房间。</p>
+    <p class="muted small">本地开发：<code>npm i && npm run dev</code></p>
   </main>
   <script type="module" src="/js/app.js"></script>
 </body>
