@@ -5,7 +5,7 @@ import { QrScanner } from "./scanner.js";
 import { renderQr } from "./qr-render.js";
 
 const MAX_PAYLOAD_BYTES = 2048;
-const CLIENT_THROTTLE_MS = 1500; // D1 §4: same content within 1.5s is not re-sent by the client
+const SIM_THROTTLE_MS = 1500; // simulate-send: double-tap guard for the same content within 1.5s
 const MAX_PEERS = 32;
 const NO_DECODE_MS = 8000; // show C05 capsule after this long without a decode
 
@@ -38,12 +38,18 @@ const els = {
   capsule: $("capsule"),
   capsuleTitle: $("capsule-title"),
   capsuleBody: $("capsule-body"),
+  zoomCtl: $("zoom-ctl"),
+  zoomRange: $("zoom-range"),
+  zoomVal: $("zoom-val"),
+  zoomOut: $("btn-zoom-out"),
+  zoomIn: $("btn-zoom-in"),
   recentLabel: $("recent-label"),
   recentDelivered: $("recent-delivered"),
   recentEmpty: $("recent-empty"),
   recentBody: $("recent-body"),
   recentPayload: $("recent-payload"),
   forceRecent: $("btn-force-recent"),
+  simBox: $("sim-box"),
   sim: $("sim-payload"),
   byteCount: $("byte-count"),
   send: $("btn-send"),
@@ -85,20 +91,33 @@ const validCode = isValidCode(code);
 const clientId = getClientId();
 
 // ---------- State ----------
-let role = params.get("role") === "sender" ? "sender" : "receiver";
-const peers = new Map(); // clientId -> { clientId, role }
-let roomClosed = false;
-let welcomedOnce = false;
-let connState = "connecting";
-let lastPayload = null; // { payload, from, ts }
-let lastSent = { payload: null, at: 0 };
-const pendingScans = new Map(); // clientMsgId -> { payload, force, source }
+// Role intent never lives in the shareable URL (C7 #2): a friend copying the address bar
+// must not land as "sender". Creator (set by the home/new-room flow in sessionStorage)
+// defaults to sender; everyone else defaults to receiver. Legacy ?role= is ignored + stripped.
 let isCreator = false;
 try {
   isCreator = sessionStorage.getItem(`qr-room:creator:${code}`) === "1";
 } catch {
   /* ignore */
 }
+let role = isCreator ? "sender" : "receiver";
+if (params.has("role")) {
+  params.delete("role");
+  const qs = params.toString();
+  try {
+    history.replaceState(history.state, "", location.pathname + (qs ? `?${qs}` : "") + location.hash);
+  } catch {
+    /* ignore */
+  }
+}
+const peers = new Map(); // clientId -> { clientId, role }
+let roomClosed = false;
+let welcomedOnce = false;
+let connState = "connecting";
+let lastPayload = null; // { payload, from, ts }
+let lastSent = { payload: null, at: 0 }; // what this client last sent (any source)
+let lastCameraPayload = null; // latest content this client sent; camera won't auto-send it again until content changes
+const pendingScans = new Map(); // clientMsgId -> { payload, force, source }
 
 const encoder = new TextEncoder();
 const utf8Len = (s) => encoder.encode(s).byteLength;
@@ -203,6 +222,7 @@ function renderRole() {
 
   els.senderView.hidden = !isSender;
   els.receiverView.hidden = isSender;
+  els.simBox.hidden = !isSender;
 
   // C16: sender vacant and I am not the sender
   const vacant = welcomedOnce && !roomClosed && !holder && !isSender;
@@ -271,6 +291,7 @@ async function renderReceiverQr() {
 function setLastPayload(lp) {
   if (!lp || typeof lp.payload !== "string") return;
   lastPayload = { payload: lp.payload, from: lp.from, ts: lp.ts || Date.now() };
+  lastCameraPayload = lp.payload; // room's latest broadcast (incl. welcome late-join) → camera won't re-send it
   renderRecent();
   renderReceiverQr();
 }
@@ -335,6 +356,7 @@ async function startCamera() {
   const ok = await scanner.start();
   if (!ok) return;
   setCamState("live");
+  setupZoom();
   lastDecodeAt = Date.now();
   showCapsule("scanning", { title: "正在识别…" });
   armNoDecodeTimer();
@@ -344,6 +366,7 @@ async function startCamera() {
 function stopCamera(nextState = "intro") {
   clearTimeout(noDecodeTimer);
   if (scanner.active) scanner.stop();
+  els.zoomCtl.hidden = true;
   if (camState === "live" || camState === "starting") setCamState(nextState);
 }
 
@@ -364,9 +387,12 @@ function pushPayload(payload, { force = false, source = "sim" } = {}) {
     return false;
   }
   const now = Date.now();
-  if (!force && lastSent.payload === payload && now - lastSent.at < CLIENT_THROTTLE_MS) {
+  if (!force && source === "camera" && lastCameraPayload === payload) {
+    return false; // C7 #7: camera keeps decoding the same code → send it once, silently
+  }
+  if (!force && source !== "camera" && lastSent.payload === payload && now - lastSent.at < SIM_THROTTLE_MS) {
     if (source === "sim") toast("1.5 秒内相同内容不重复发送（可点「强制再发一次」）", "warn");
-    return false; // camera: silently throttle repeated frames
+    return false;
   }
   const id = sock.sendScan(payload, { force });
   if (!id) {
@@ -374,6 +400,7 @@ function pushPayload(payload, { force = false, source = "sim" } = {}) {
     return false;
   }
   lastSent = { payload, at: now };
+  lastCameraPayload = payload; // latest content sent by this client (A→B→A: A counts as a change)
   pendingScans.set(id, { payload, force, source });
   if (pendingScans.size > 50) pendingScans.delete(pendingScans.keys().next().value);
   return true;
@@ -489,7 +516,7 @@ async function createNewRoom() {
     } catch {
       /* ignore */
     }
-    location.href = `/r/${encodeURIComponent(data.code)}?role=sender`;
+    location.href = `/r/${encodeURIComponent(data.code)}`; // sender intent via sessionStorage creator flag
   } catch {
     location.href = "/";
   }
@@ -552,6 +579,63 @@ els.torch.addEventListener("click", async () => {
     els.torch.setAttribute("aria-pressed", String(torchOn));
   }
 });
+
+// ---------- Zoom (hardware track zoom, else digital) ----------
+let zoomState = { mode: "digital", min: 1, max: 4, step: 0.1, value: 1 };
+function renderZoom() {
+  els.zoomRange.min = String(zoomState.min);
+  els.zoomRange.max = String(zoomState.max);
+  els.zoomRange.step = String(zoomState.step || 0.1);
+  els.zoomRange.value = String(zoomState.value);
+  els.zoomVal.textContent = `${zoomState.value.toFixed(1)}×`;
+}
+function setupZoom() {
+  zoomState = scanner.zoomInfo();
+  els.zoomCtl.hidden = false;
+  els.zoomCtl.dataset.mode = zoomState.mode;
+  renderZoom();
+}
+let zoomApplySeq = 0;
+async function applyZoom(v) {
+  const seq = ++zoomApplySeq;
+  const next = await scanner.setZoom(v);
+  if (seq !== zoomApplySeq) return;
+  zoomState = next;
+  renderZoom();
+}
+els.zoomRange.addEventListener("input", () => applyZoom(Number(els.zoomRange.value)));
+els.zoomOut.addEventListener("click", () => applyZoom(zoomState.value - Math.max(zoomState.step, (zoomState.max - zoomState.min) / 10)));
+els.zoomIn.addEventListener("click", () => applyZoom(zoomState.value + Math.max(zoomState.step, (zoomState.max - zoomState.min) / 10)));
+
+// Pinch-to-zoom on the preview (two fingers).
+const pinch = { active: false, dist: 0, start: 1 };
+const touchDist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+els.camera.addEventListener(
+  "touchstart",
+  (ev) => {
+    if (ev.touches.length === 2 && camState === "live") {
+      pinch.active = true;
+      pinch.dist = touchDist(ev.touches);
+      pinch.start = zoomState.value;
+    }
+  },
+  { passive: true },
+);
+els.camera.addEventListener(
+  "touchmove",
+  (ev) => {
+    if (!pinch.active || ev.touches.length !== 2) return;
+    ev.preventDefault();
+    const ratio = touchDist(ev.touches) / (pinch.dist || 1);
+    applyZoom(pinch.start * ratio);
+  },
+  { passive: false },
+);
+const endPinch = (ev) => {
+  if (ev.touches.length < 2) pinch.active = false;
+};
+els.camera.addEventListener("touchend", endPinch, { passive: true });
+els.camera.addEventListener("touchcancel", endPinch, { passive: true });
 
 // ---------- Simulate send ----------
 function updateByteCount() {

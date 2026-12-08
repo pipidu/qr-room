@@ -79,7 +79,7 @@ async function createRoomAndEnter() {
     } catch {
       /* ignore */
     }
-    location.href = `/r/${encodeURIComponent(data.code)}?role=sender`;
+    location.href = `/r/${encodeURIComponent(data.code)}`; // sender intent via sessionStorage creator flag
   } catch (e) {
     if (e.message !== "rate_limited") showStatus(createResult, "创建失败，请稍后再试", "error");
     createBtn.disabled = false;
@@ -112,7 +112,7 @@ joinForm.addEventListener("submit", async (ev) => {
     });
     const data = await res.json().catch(() => ({}));
     if (res.ok) {
-      location.href = `/r/${encodeURIComponent(data.code || code)}?role=receiver`;
+      location.href = `/r/${encodeURIComponent(data.code || code)}`;
       return;
     }
     if (res.status === 404) {

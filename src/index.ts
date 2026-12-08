@@ -206,7 +206,10 @@ export default {
 
     // Room page: keep /r/{code} in the browser; serve static room UI without
     // following Assets' .html → extensionless redirect (which would drop the code).
-    if (/^\/r\/[0-9A-HJKMNP-TV-Z]{10}$/i.test(path)) {
+    // Any /r/* path (incl. short/invalid codes like /r/abc) gets the SPA room page;
+    // the frontend validates the code and shows the C18「找不到这个房间」copy instead
+    // of the browser's plain 404.
+    if (path === "/r" || path.startsWith("/r/")) {
       const assetRes = await env.ASSETS.fetch(
         new Request(new URL("/room", url.origin), request),
       );

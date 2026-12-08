@@ -4,8 +4,14 @@ export const CODE_RE = /^[0-9A-HJKMNP-TV-Z]{10}$/;
 /** Accept a raw code or a full invite link (…/r/CODE…). Tolerates O→0, I/L→1, spaces, hyphens. */
 export function normalizeCode(raw) {
   const s = String(raw || "").trim();
-  const m = s.match(/\/r\/([0-9A-Za-z\s\-]+)(?:[/?#]|$)/);
-  const code = m ? m[1] : s;
+  // Invite link, case-insensitive (/r/ or /R/; copied links may be upper-cased by some apps).
+  const m = s.match(/\/r\/([0-9A-Za-z\s\-]+)(?:[/?#]|$)/i);
+  let code = m ? m[1] : s;
+  if (!m) {
+    // Pasted share text like「房间码 6JNQ4QZ533」: pick a standalone 10-char code token.
+    const t = s.match(/(?:^|[^0-9A-Za-z])([0-9A-HJKMNP-TV-Z]{4}[\s\-]?[0-9A-HJKMNP-TV-Z]{4}[\s\-]?[0-9A-HJKMNP-TV-Z]{2})(?![0-9A-Za-z])/i);
+    if (t && /[^0-9A-Za-z\s\-]/.test(s)) code = t[1];
+  }
   return code
     .toUpperCase()
     .replace(/[IL]/g, "1")

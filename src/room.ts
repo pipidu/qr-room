@@ -6,7 +6,6 @@ import {
   frameByteLength,
   jsonSend,
   parseClientMessage,
-  sha256Hex,
   type ClientHello,
   type ClientRoleClaim,
   type ClientScan,
@@ -14,7 +13,6 @@ import {
 } from "./protocol";
 import {
   ABSOLUTE_TTL_MS,
-  DEDUPE_WINDOW_MS,
   MAX_FRAME_BYTES,
   MAX_PAYLOAD_BYTES,
   ROOM_RATE_LIMIT,
@@ -30,15 +28,6 @@ import {
 
 const META_KEY = "meta";
 const LAST_PAYLOAD_KEY = "lastPayload";
-const DEDUPE_KEY = "dedupe";
-
-/** sha256(payload) → lastBroadcastAt (epoch ms), pruned to DEDUPE_WINDOW_MS. */
-type DedupeMap = Record<string, number>;
-/** Legacy single-entry shape from C2; migrated on read. */
-type LegacyDedupe = { hash: string; at: number };
-
-const MAX_DEDUPE_ENTRIES = 64;
-
 /**
  * Room Durable Object — one instance per roomCode (DO name === code).
  * Uses WebSocket Hibernation API only (acceptWebSocket; never server.accept() as main path).
@@ -411,16 +400,16 @@ export class Room extends DurableObject<Env> {
       return;
     }
 
-    const hash = await sha256Hex(msg.payload);
     const now = Date.now();
-    const dedupe = await this.getDedupe(now);
-    const last = dedupe[hash];
+    // C7 #7 (product decision): the same content is broadcast only once while it stays the
+    // latest broadcast; only a content change or an explicit force resend broadcasts again.
+    // No time window, so a camera continuously aimed at one QR never re-pushes every few seconds.
+    const last = (await this.ctx.storage.get<LastPayload>(LAST_PAYLOAD_KEY)) ?? null;
     // force bypasses dedupe once, but it already counted toward the rate limit.
-    if (!msg.force && last !== undefined && now - last < DEDUPE_WINDOW_MS) {
+    if (!msg.force && last && last.payload === msg.payload) {
       jsonSend(ws, { type: "scan_dup", clientMsgId: msg.clientMsgId });
       return;
     }
-    dedupe[hash] = now;
 
     const qr: LastPayload = {
       payload: msg.payload,
@@ -429,7 +418,6 @@ export class Room extends DurableObject<Env> {
       ts: now,
     };
     await this.ctx.storage.put(LAST_PAYLOAD_KEY, qr);
-    await this.ctx.storage.put(DEDUPE_KEY, dedupe);
 
     // Broadcast to everyone including sender (receivers need it; sender may ignore)
     this.broadcastAll({
@@ -511,7 +499,6 @@ export class Room extends DurableObject<Env> {
       await this.ctx.storage.put(META_KEY, meta);
     }
     await this.ctx.storage.delete(LAST_PAYLOAD_KEY);
-    await this.ctx.storage.delete(DEDUPE_KEY);
     await this.ctx.storage.deleteAlarm();
 
     const closedMsg: ServerMessage = { type: "room_closed", reason };
@@ -525,30 +512,6 @@ export class Room extends DurableObject<Env> {
     }
     this.sessions.clear();
     logEvent({ event: "room_closed", roomPrefix: await roomTag(meta?.code), code: reason });
-  }
-
-  /** Read dedupe map (migrating legacy shape) and drop entries outside the window. */
-  private async getDedupe(now: number): Promise<DedupeMap> {
-    const raw = await this.ctx.storage.get<DedupeMap | LegacyDedupe>(DEDUPE_KEY);
-    const map: DedupeMap = {};
-    if (raw && typeof raw === "object") {
-      if (typeof (raw as LegacyDedupe).hash === "string" && typeof (raw as LegacyDedupe).at === "number") {
-        map[(raw as LegacyDedupe).hash] = (raw as LegacyDedupe).at;
-      } else {
-        for (const [k, v] of Object.entries(raw)) {
-          if (typeof v === "number") map[k] = v;
-        }
-      }
-    }
-    for (const [k, at] of Object.entries(map)) {
-      if (now - at >= DEDUPE_WINDOW_MS) delete map[k];
-    }
-    const keys = Object.keys(map);
-    if (keys.length > MAX_DEDUPE_ENTRIES) {
-      keys.sort((a, b) => map[a]! - map[b]!);
-      for (const k of keys.slice(0, keys.length - MAX_DEDUPE_ENTRIES)) delete map[k];
-    }
-    return map;
   }
 
   private async getMeta(): Promise<RoomMeta | null> {

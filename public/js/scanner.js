@@ -92,6 +92,25 @@ export class QrScanner {
     return true;
   }
 
+  /** Digital zoom: detect on the centre crop (1/zoom of width/height) so decoding follows the preview. */
+  detectSource() {
+    const z = this.digitalZoom || 1;
+    const vw = this.video.videoWidth;
+    const vh = this.video.videoHeight;
+    if (z <= 1.01 || !vw || !vh || typeof document === "undefined") return this.video;
+    const cw = Math.round(vw / z);
+    const ch = Math.round(vh / z);
+    if (!this.cropCanvas) this.cropCanvas = document.createElement("canvas");
+    const c = this.cropCanvas;
+    if (c.width !== cw || c.height !== ch) {
+      c.width = cw;
+      c.height = ch;
+    }
+    const ctx = c.getContext("2d", { willReadFrequently: true });
+    ctx.drawImage(this.video, Math.round((vw - cw) / 2), Math.round((vh - ch) / 2), cw, ch, 0, 0, cw, ch);
+    return c;
+  }
+
   schedule() {
     clearTimeout(this.timer);
     if (!this.running) return;
@@ -103,7 +122,7 @@ export class QrScanner {
     if (this.video.readyState < 2 || !this.video.videoWidth) return this.schedule();
     this.busy = true;
     try {
-      const results = await this.detector.detect(this.video);
+      const results = await this.detector.detect(this.detectSource());
       if (this.running && results && results.length) {
         const qr = results.find((r) => r.format === "qr_code") || null;
         if (qr && typeof qr.rawValue === "string" && qr.rawValue.length) this.onDetect(qr.rawValue);
@@ -114,6 +133,46 @@ export class QrScanner {
       this.busy = false;
       this.schedule();
     }
+  }
+
+  /**
+   * Zoom capability. Hardware zoom when the track exposes a `zoom` capability; otherwise a
+   * digital fallback (CSS scale of the preview + cropped centre region passed to the detector).
+   * Returns { mode: "hardware"|"digital", min, max, step, value }.
+   */
+  zoomInfo() {
+    const track = this.stream?.getVideoTracks?.()[0];
+    const caps = track?.getCapabilities?.();
+    if (caps && caps.zoom && typeof caps.zoom.max === "number" && caps.zoom.max > (caps.zoom.min ?? 1)) {
+      const settings = track.getSettings?.() || {};
+      return {
+        mode: "hardware",
+        min: caps.zoom.min ?? 1,
+        max: caps.zoom.max,
+        step: caps.zoom.step || 0.1,
+        value: typeof settings.zoom === "number" ? settings.zoom : caps.zoom.min ?? 1,
+      };
+    }
+    return { mode: "digital", min: 1, max: 4, step: 0.1, value: this.digitalZoom || 1 };
+  }
+
+  async setZoom(value) {
+    const info = this.zoomInfo();
+    const v = Math.min(info.max, Math.max(info.min, Number(value) || info.min));
+    if (info.mode === "hardware") {
+      const track = this.stream?.getVideoTracks?.()[0];
+      try {
+        await track.applyConstraints({ advanced: [{ zoom: v }] });
+        this.digitalZoom = 1;
+        this.video.style.transform = "";
+        return { ...info, value: v };
+      } catch {
+        /* fall through to digital */
+      }
+    }
+    this.digitalZoom = Math.min(4, Math.max(1, v));
+    this.video.style.transform = this.digitalZoom > 1 ? `scale(${this.digitalZoom})` : "";
+    return { mode: "digital", min: 1, max: 4, step: 0.1, value: this.digitalZoom };
   }
 
   /** Torch capability (optional flashlight). */
@@ -136,6 +195,8 @@ export class QrScanner {
 
   stop() {
     this.running = false;
+    this.digitalZoom = 1;
+    this.video.style.transform = "";
     clearTimeout(this.timer);
     if (this.stream) {
       for (const t of this.stream.getTracks()) t.stop();

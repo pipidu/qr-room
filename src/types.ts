@@ -40,8 +40,8 @@ export const IDLE_TTL_MS = 30 * 60 * 1000; // 30m
 export const MAX_CONNECTIONS = 32;
 /** Max UTF-8 payload bytes for scan/qr. */
 export const MAX_PAYLOAD_BYTES = 2048;
-/** Server-side same-content dedupe window. */
-export const DEDUPE_WINDOW_MS = 3000;
+// Dedupe (C7 #7): a scan equal to the room's latest broadcast is not re-broadcast (no time
+// window); only a content change or scan{force:true} broadcasts again.
 /** Reject raw WS text frames larger than this (UTF-8 bytes) before parsing. */
 export const MAX_FRAME_BYTES = 8 * 1024;
 /** Max length (UTF-16 code units) of clientId / clientMsgId. */

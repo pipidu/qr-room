@@ -6,7 +6,7 @@
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
-    "run_worker_first": ["/api/*", "/ws", "/ws/*"]
+    "run_worker_first": ["/api/*", "/ws", "/ws/*", "/r/*"]
   },
   "durable_objects": {
     "bindings": [

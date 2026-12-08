@@ -109,13 +109,32 @@
           <button type="button" class="btn primary lg" data-action="to-receiver">切换为接收端</button>
         </div>
 
+        <!-- 缩放（老板追加）：优先摄像头硬件 zoom，不支持时数字缩放；支持双指捏合 -->
+        <div id="zoom-ctl" class="zoom-ctl" hidden>
+          <button id="btn-zoom-out" type="button" class="zoom-btn" aria-label="缩小">−</button>
+          <input id="zoom-range" type="range" min="1" max="4" step="0.1" value="1" aria-label="摄像头缩放" />
+          <button id="btn-zoom-in" type="button" class="zoom-btn" aria-label="放大">+</button>
+          <span id="zoom-val" class="zoom-val mono">1.0×</span>
+        </div>
+
+        <!-- 摄像头权限提示（老板追加：安卓悬浮窗/气泡导致系统拒绝授权） -->
+        <details class="cam-tip" id="cam-tip">
+          <summary><span class="cam-tip-icon" aria-hidden="true">📷</span><span>扫码需要摄像头权限 · 弹窗无法授权？</span></summary>
+          <ul>
+          <li>点「开始扫描」后请在系统弹窗中选择允许。</li>
+          <li>若提示「此网站无法请求您授权」或「请关闭来自其他应用的所有气泡或叠加层」：先关掉其他 App 的悬浮窗/气泡；关不掉时，到系统设置里关闭该 App 的「显示在其他应用上层」权限。</li>
+          <li>仍无法开启：可用下方「模拟发送」直接输入内容推送，或换一台手机当发送端。</li>
+          <li>在微信内打开时，请改用系统浏览器打开本页。</li>
+          </ul>
+        </details>
+
         <div id="capsule" class="capsule" data-kind="scanning" hidden>
           <strong id="capsule-title">正在识别…</strong>
           <span id="capsule-body"></span>
         </div>
       </section>
 
-      <!-- R5 最近推送 -->
+    <!-- R5 最近推送 -->
       <section class="card recent">
         <div class="recent-head">
           <span id="recent-label" class="small muted">最近推送</span>
@@ -131,18 +150,6 @@
         </div>
       </section>
 
-      <!-- 模拟发送（扫码前通路，保留给无摄像头 / 测试） -->
-      <details class="card sim" id="sim-box">
-        <summary><span>模拟发送</span> <span class="muted small">（不用摄像头，直接输入内容推送）</span></summary>
-        <textarea id="sim-payload" rows="3" placeholder="输入要推送的内容，例如 https://example.com" spellcheck="false"></textarea>
-        <div class="row between">
-          <span id="byte-count" class="small muted mono">0 / 2048 字节</span>
-        </div>
-        <div class="row">
-          <button id="btn-send" type="button" class="btn primary lg">发送</button>
-          <button id="btn-force" type="button" class="btn outline lg">强制再发一次</button>
-        </div>
-      </details>
     </section>
 
     <!-- 态 B · 接收端 -->
@@ -175,13 +182,26 @@
       </section>
     </section>
 
-    <p class="privacy small">请勿传输密码、银行卡号等敏感信息。持有房间链接的人都能进入本房间。</p>
-
     <!-- R6 底部操作 -->
     <section class="actions" id="actions">
       <button id="btn-close" type="button" class="btn outline-danger xl" hidden>关闭房间</button>
       <button id="btn-leave" type="button" class="btn outline xl">离开房间</button>
     </section>
+
+    <!-- 模拟发送（扫码前通路，保留给无摄像头 / 测试；仅发送端显示，放在关房/离开之后以压缩首屏） -->
+    <details class="card sim" id="sim-box">
+      <summary><span>模拟发送</span> <span class="muted small">（不用摄像头，直接输入内容推送）</span></summary>
+      <textarea id="sim-payload" rows="3" placeholder="输入要推送的内容，例如 https://example.com" spellcheck="false"></textarea>
+      <div class="row between">
+        <span id="byte-count" class="small muted mono">0 / 2048 字节</span>
+      </div>
+      <div class="row">
+        <button id="btn-send" type="button" class="btn primary lg">发送</button>
+        <button id="btn-force" type="button" class="btn outline lg">强制再发一次</button>
+      </div>
+    </details>
+
+    <p class="privacy small">请勿传输密码、银行卡号等敏感信息。持有房间链接的人都能进入本房间。</p>
   </main>
 
   <dialog id="modal" class="modal" aria-labelledby="modal-title">
